@@ -27,7 +27,7 @@ export const SaaSLandingView: React.FC<SaaSLandingViewProps> = ({
   isSigningIn,
   authError,
 }) => {
-  const [billingCycle, setBillingCycle] = useState<BillingCycle>('annual');
+  const [billingCycle, setBillingCycle] = useState<BillingCycle>('monthly');
   const [heroImgError, setHeroImgError] = useState(false);
   const [consoleImgError, setConsoleImgError] = useState(false);
   const [portraitImgError, setPortraitImgError] = useState(false);
@@ -102,7 +102,7 @@ export const SaaSLandingView: React.FC<SaaSLandingViewProps> = ({
                   className="accent-btn py-3.5 px-7 text-xs whitespace-nowrap shrink-0"
                 >
                   <LogIn className="w-4 h-4" />
-                  <span>{isSigningIn ? 'Opening Workspace...' : 'Start Free Cloud Workspace'}</span>
+                  <span>{isSigningIn ? 'Opening Workspace...' : 'Start 14-Day Cloud Trial'}</span>
                 </button>
 
                 <button
