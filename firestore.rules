@@ -1,0 +1,545 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global Default-Deny Safety Net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // Boot-time Firestore connectivity check document
+    match /test/connection {
+      allow get: if true;
+      allow list, write: if false;
+    }
+
+    // =========================================================================
+    // GLOBAL HELPERS (Phase 3 Primitives)
+    // =========================================================================
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerified() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isOwner(uid) {
+      return isVerified() && request.auth.uid == uid;
+    }
+
+    function isAdmin() {
+      return isVerified() && (
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid)) ||
+        request.auth.token.email == 'chris@inthewindav.com'
+      );
+    }
+
+    // Relational Master Gate Helpers for Organizations
+    function isOrgOwner(orgId) {
+      return isVerified() &&
+        exists(/databases/$(database)/documents/organizations/$(orgId)) &&
+        get(/databases/$(database)/documents/organizations/$(orgId)).data.ownerId == request.auth.uid;
+    }
+
+    function isOrgMember(orgId) {
+      return isVerified() &&
+        exists(/databases/$(database)/documents/organizations/$(orgId)/members/$(request.auth.uid));
+    }
+
+    function getMemberRole(orgId) {
+      return get(/databases/$(database)/documents/organizations/$(orgId)/members/$(request.auth.uid)).data.role;
+    }
+
+    function canEditOrgProjects(orgId) {
+      return isOrgOwner(orgId) || (
+        isOrgMember(orgId) &&
+        getMemberRole(orgId) in ['owner', 'producer', 'estimator']
+      );
+    }
+
+    function canManageOrgSettings(orgId) {
+      return isOrgOwner(orgId) || (
+        isOrgMember(orgId) &&
+        getMemberRole(orgId) == 'owner'
+      );
+    }
+
+    // =========================================================================
+    // ENTITY VALIDATION BLUEPRINTS (Anti-Update-Gap)
+    // =========================================================================
+    function isValidUserProfile(data, userId) {
+      return data.keys().hasAll(['uid', 'email', 'displayName', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['uid', 'email', 'displayName', 'photoURL', 'activeOrgId', 'createdAt', 'updatedAt']) &&
+        data.uid is string && data.uid == userId && data.uid == request.auth.uid && data.uid.size() <= 128 &&
+        data.email is string && data.email.size() >= 3 && data.email.size() <= 200 &&
+        data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 120 &&
+        (!('photoURL' in data) || (data.photoURL is string && data.photoURL.size() <= 500)) &&
+        (!('activeOrgId' in data) || (data.activeOrgId is string && data.activeOrgId.size() <= 128)) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidMembershipIndex(data, orgId) {
+      return data.keys().hasAll(['orgId', 'orgName', 'role', 'joinedAt']) &&
+        data.keys().hasOnly(['orgId', 'orgName', 'role', 'joinedAt']) &&
+        data.orgId is string && data.orgId == orgId && isValidId(data.orgId) &&
+        data.orgName is string && data.orgName.size() >= 1 && data.orgName.size() <= 120 &&
+        data.role in ['owner', 'producer', 'estimator', 'viewer'] &&
+        data.joinedAt is timestamp;
+    }
+
+    function isValidOrganization(data, orgId) {
+      return data.keys().hasAll([
+          'id', 'name', 'ownerId', 'planId', 'billingCycle', 'subscriptionStatus',
+          'aiGenerationsUsed', 'aiGenerationsLimit', 'maxProjects', 'maxSeats',
+          'companyInfo', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'name', 'ownerId', 'planId', 'billingCycle', 'subscriptionStatus',
+          'aiGenerationsUsed', 'aiGenerationsLimit', 'maxProjects', 'maxSeats',
+          'companyInfo', 'createdAt', 'updatedAt'
+        ]) &&
+        data.id is string && data.id == orgId && isValidId(data.id) &&
+        data.name is string && data.name.size() >= 1 && data.name.size() <= 120 &&
+        data.ownerId is string && data.ownerId.size() >= 1 && data.ownerId.size() <= 128 &&
+        data.planId in ['starter', 'pro', 'enterprise'] &&
+        data.billingCycle in ['monthly', 'annual'] &&
+        data.subscriptionStatus in ['active', 'trialing', 'past_due'] &&
+        data.aiGenerationsUsed is int && data.aiGenerationsUsed >= 0 && data.aiGenerationsUsed <= 100000 &&
+        data.aiGenerationsLimit is int && data.aiGenerationsLimit >= 1 && data.aiGenerationsLimit <= 100000 &&
+        data.maxProjects is int && data.maxProjects >= 1 && data.maxProjects <= 10000 &&
+        data.maxSeats is int && data.maxSeats >= 1 && data.maxSeats <= 1000 &&
+        data.companyInfo is map &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidOrgMember(data, orgId, memberId) {
+      return data.keys().hasAll(['uid', 'orgId', 'email', 'displayName', 'role', 'addedBy', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['uid', 'orgId', 'email', 'displayName', 'role', 'addedBy', 'inviteId', 'createdAt', 'updatedAt']) &&
+        data.uid is string && data.uid == memberId && isValidId(data.uid) &&
+        data.orgId is string && data.orgId == orgId && isValidId(data.orgId) &&
+        data.email is string && data.email.size() >= 3 && data.email.size() <= 200 &&
+        data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 120 &&
+        data.role in ['owner', 'producer', 'estimator', 'viewer'] &&
+        data.addedBy is string && data.addedBy.size() >= 1 && data.addedBy.size() <= 128 &&
+        (!('inviteId' in data) || (data.inviteId is string && isValidId(data.inviteId))) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidOrgInvite(data, orgId, inviteId) {
+      return data.keys().hasAll(['id', 'orgId', 'orgName', 'email', 'role', 'status', 'invitedBy', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['id', 'orgId', 'orgName', 'email', 'role', 'status', 'invitedBy', 'createdAt', 'updatedAt']) &&
+        data.id is string && data.id == inviteId && isValidId(data.id) &&
+        data.orgId is string && data.orgId == orgId && isValidId(data.orgId) &&
+        data.orgName is string && data.orgName.size() >= 1 && data.orgName.size() <= 120 &&
+        data.email is string && data.email.size() >= 3 && data.email.size() <= 200 &&
+        data.role in ['producer', 'estimator', 'viewer'] &&
+        data.status in ['pending', 'accepted', 'revoked'] &&
+        data.invitedBy is string && data.invitedBy.size() >= 1 && data.invitedBy.size() <= 128 &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidEventProject(data, orgId, projectId) {
+      return data.keys().hasAll([
+          'id', 'orgId', 'ownerId', 'name', 'equipment', 'labor',
+          'travel', 'commissions', 'taxes', 'companyInfo', 'proposal',
+          'financialSummary', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'orgId', 'ownerId', 'name', 'clientName', 'clientCompany', 'clientEmail',
+          'meetingPlanner', 'venueName', 'venueContact', 'city', 'state',
+          'startDate', 'endDate', 'showDays', 'loadInDays', 'attendeeCount', 'targetMargin',
+          'equipment', 'labor', 'travel', 'commissions', 'taxes', 'companyInfo',
+          'proposal', 'financialSummary', 'shareId', 'proposalStatus', 'activeVersionId',
+          'createdAt', 'updatedAt'
+        ]) &&
+        data.id is string && data.id == projectId && isValidId(data.id) &&
+        data.orgId is string && data.orgId == orgId && isValidId(data.orgId) &&
+        data.ownerId is string && data.ownerId.size() >= 1 && data.ownerId.size() <= 128 &&
+        data.name is string && data.name.size() >= 1 && data.name.size() <= 200 &&
+        (!('clientName' in data) || (data.clientName is string && data.clientName.size() <= 120)) &&
+        (!('clientCompany' in data) || (data.clientCompany is string && data.clientCompany.size() <= 160)) &&
+        (!('clientEmail' in data) || (data.clientEmail is string && data.clientEmail.size() <= 200)) &&
+        (!('meetingPlanner' in data) || (data.meetingPlanner is string && data.meetingPlanner.size() <= 160)) &&
+        (!('venueName' in data) || (data.venueName is string && data.venueName.size() <= 200)) &&
+        (!('venueContact' in data) || (data.venueContact is string && data.venueContact.size() <= 160)) &&
+        (!('city' in data) || (data.city is string && data.city.size() <= 100)) &&
+        (!('state' in data) || (data.state is string && data.state.size() <= 10)) &&
+        (!('startDate' in data) || (data.startDate is string && data.startDate.size() <= 20)) &&
+        (!('endDate' in data) || (data.endDate is string && data.endDate.size() <= 20)) &&
+        (!('showDays' in data) || (data.showDays is int && data.showDays >= 0 && data.showDays <= 365)) &&
+        (!('loadInDays' in data) || (data.loadInDays is int && data.loadInDays >= 0 && data.loadInDays <= 365)) &&
+        (!('attendeeCount' in data) || (data.attendeeCount is int && data.attendeeCount >= 0 && data.attendeeCount <= 1000000)) &&
+        (!('targetMargin' in data) || (data.targetMargin is number && data.targetMargin >= 0 && data.targetMargin <= 100)) &&
+        data.equipment is list && data.equipment.size() <= 150 &&
+        (data.equipment.size() == 0 || data.equipment[0] is map) &&
+        data.labor is list && data.labor.size() <= 80 &&
+        (data.labor.size() == 0 || data.labor[0] is map) &&
+        data.travel is map &&
+        data.commissions is map &&
+        data.taxes is map &&
+        data.companyInfo is map &&
+        data.proposal is map &&
+        data.financialSummary is map &&
+        (!('shareId' in data) || (data.shareId is string && data.shareId.size() <= 128)) &&
+        (!('proposalStatus' in data) || (data.proposalStatus in ['draft', 'sent', 'approved', 'revision_requested'])) &&
+        (!('activeVersionId' in data) || data.activeVersionId == null || (data.activeVersionId is string && data.activeVersionId.size() <= 128)) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidProjectSnapshot(data, orgId, projectId, snapshotId) {
+      return data.keys().hasAll([
+          'id', 'orgId', 'projectId', 'versionNumber', 'name', 'createdBy',
+          'createdAt', 'equipment', 'labor', 'travel', 'commissions', 'taxes',
+          'proposal', 'financialSummary', 'showDays', 'loadInDays', 'attendeeCount', 'targetMargin'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'orgId', 'projectId', 'versionNumber', 'name', 'notes', 'createdBy',
+          'createdAt', 'equipment', 'labor', 'travel', 'commissions', 'taxes',
+          'proposal', 'financialSummary', 'showDays', 'loadInDays', 'attendeeCount', 'targetMargin'
+        ]) &&
+        data.id is string && data.id == snapshotId && isValidId(data.id) &&
+        data.orgId is string && data.orgId == orgId && isValidId(data.orgId) &&
+        data.projectId is string && data.projectId == projectId && isValidId(data.projectId) &&
+        data.versionNumber is int && data.versionNumber >= 1 && data.versionNumber <= 10000 &&
+        data.name is string && data.name.size() >= 1 && data.name.size() <= 200 &&
+        (!('notes' in data) || (data.notes is string && data.notes.size() <= 1000)) &&
+        data.createdBy is string && data.createdBy.size() >= 1 && data.createdBy.size() <= 128 &&
+        data.equipment is list && data.equipment.size() <= 150 &&
+        (data.equipment.size() == 0 || data.equipment[0] is map) &&
+        data.labor is list && data.labor.size() <= 80 &&
+        (data.labor.size() == 0 || data.labor[0] is map) &&
+        data.travel is map &&
+        data.commissions is map &&
+        data.taxes is map &&
+        data.proposal is map &&
+        data.financialSummary is map &&
+        data.showDays is int &&
+        data.loadInDays is int &&
+        data.attendeeCount is int &&
+        data.targetMargin is number &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidSharedProposal(data, shareId) {
+      return data.keys().hasAll([
+          'shareId', 'orgId', 'projectId', 'ownerId', 'projectName',
+          'companyInfo', 'proposal', 'clientPricing', 'lineItems',
+          'status', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'shareId', 'orgId', 'projectId', 'ownerId', 'projectName',
+          'clientName', 'clientCompany', 'venueName', 'city', 'state',
+          'startDate', 'endDate', 'showDays', 'attendeeCount',
+          'companyInfo', 'proposal', 'clientPricing', 'lineItems',
+          'status', 'clientSignedBy', 'clientFeedback', 'createdAt', 'updatedAt'
+        ]) &&
+        data.shareId is string && data.shareId == shareId && isValidId(data.shareId) && data.shareId.size() >= 16 &&
+        data.orgId is string && isValidId(data.orgId) &&
+        data.projectId is string && isValidId(data.projectId) &&
+        data.ownerId is string && data.ownerId.size() >= 1 && data.ownerId.size() <= 128 &&
+        data.projectName is string && data.projectName.size() >= 1 && data.projectName.size() <= 200 &&
+        (!('clientName' in data) || (data.clientName is string && data.clientName.size() <= 120)) &&
+        (!('clientCompany' in data) || (data.clientCompany is string && data.clientCompany.size() <= 160)) &&
+        (!('venueName' in data) || (data.venueName is string && data.venueName.size() <= 200)) &&
+        (!('city' in data) || (data.city is string && data.city.size() <= 100)) &&
+        (!('state' in data) || (data.state is string && data.state.size() <= 10)) &&
+        (!('startDate' in data) || (data.startDate is string && data.startDate.size() <= 20)) &&
+        (!('endDate' in data) || (data.endDate is string && data.endDate.size() <= 20)) &&
+        (!('showDays' in data) || (data.showDays is int && data.showDays >= 0 && data.showDays <= 365)) &&
+        (!('attendeeCount' in data) || (data.attendeeCount is int && data.attendeeCount >= 0 && data.attendeeCount <= 1000000)) &&
+        data.companyInfo is map &&
+        data.proposal is map &&
+        data.clientPricing is map &&
+        data.lineItems is list && data.lineItems.size() <= 200 &&
+        (data.lineItems.size() == 0 || data.lineItems[0] is map) &&
+        data.status in ['sent', 'approved', 'revision_requested'] &&
+        (!('clientSignedBy' in data) || (data.clientSignedBy is string && data.clientSignedBy.size() <= 120)) &&
+        (!('clientFeedback' in data) || (data.clientFeedback is string && data.clientFeedback.size() <= 1000)) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    // =========================================================================
+    // COLLECTION RULES
+    // =========================================================================
+
+    match /admins/{adminId} {
+      allow get: if isValidId(adminId) && (isOwner(adminId) || isAdmin());
+      allow list, write: if false;
+    }
+
+    // CollectionGroup query for verified user's pending invites
+    match /{path=**}/invites/{inviteId} {
+      allow list: if isVerified() && existing().email == request.auth.token.email;
+    }
+
+    // PII Isolated Users Collection
+    match /users/{userId} {
+      allow get: if isValidId(userId) && (isOwner(userId) || isAdmin());
+      allow list: if isAdmin();
+      allow create: if isValidId(userId) && isOwner(userId) &&
+        isValidUserProfile(incoming(), userId) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isValidId(userId) && isValidUserProfile(incoming(), userId) && (
+        isAdmin() || (
+          isOwner(userId) &&
+          incoming().uid == existing().uid &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'photoURL', 'activeOrgId', 'updatedAt'])
+        )
+      );
+      allow delete: if false;
+
+      // User's Organization Membership Index
+      match /memberships/{orgId} {
+        allow get: if isValidId(userId) && isValidId(orgId) && (isOwner(userId) || isAdmin());
+        allow list: if isValidId(userId) && (isOwner(userId) || isAdmin());
+        allow create: if isValidId(userId) && isValidId(orgId) && isOwner(userId) &&
+          isValidMembershipIndex(incoming(), orgId) &&
+          incoming().joinedAt == request.time &&
+          (
+            (existsAfter(/databases/$(database)/documents/organizations/$(orgId)) &&
+             getAfter(/databases/$(database)/documents/organizations/$(orgId)).data.ownerId == request.auth.uid) ||
+            existsAfter(/databases/$(database)/documents/organizations/$(orgId)/members/$(userId))
+          );
+        allow update: if isValidId(userId) && isValidId(orgId) &&
+          isValidMembershipIndex(incoming(), orgId) && (
+            isAdmin() || (
+              isOwner(userId) &&
+              incoming().orgId == existing().orgId &&
+              incoming().joinedAt == existing().joinedAt &&
+              incoming().diff(existing()).affectedKeys().hasOnly(['orgName'])
+            )
+          );
+        allow delete: if isValidId(userId) && isValidId(orgId) && (isOwner(userId) || isAdmin());
+      }
+    }
+
+    // Organizations Collection (Multi-Tenant SaaS Workspaces)
+    match /organizations/{orgId} {
+      allow get: if isValidId(orgId) && (isOrgMember(orgId) || isOrgOwner(orgId) || isAdmin());
+      allow list: if isVerified() && (existing().ownerId == request.auth.uid || isAdmin());
+      allow create: if isValidId(orgId) && isVerified() &&
+        isValidOrganization(incoming(), orgId) &&
+        incoming().ownerId == request.auth.uid &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isValidId(orgId) && isValidOrganization(incoming(), orgId) && (
+        isAdmin() || (
+          canManageOrgSettings(orgId) &&
+          incoming().id == existing().id &&
+          incoming().ownerId == existing().ownerId &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time &&
+          (
+            // Action: Update white-label company info or workspace name
+            incoming().diff(existing()).affectedKeys().hasOnly(['name', 'companyInfo', 'updatedAt']) ||
+            // Action: Update SaaS subscription plan & quotas
+            incoming().diff(existing()).affectedKeys().hasOnly(['planId', 'billingCycle', 'subscriptionStatus', 'aiGenerationsLimit', 'maxProjects', 'maxSeats', 'updatedAt'])
+          )
+        ) || (
+          // Action: Authorized member increments AI usage counter within limit
+          isOrgMember(orgId) &&
+          incoming().id == existing().id &&
+          incoming().ownerId == existing().ownerId &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time &&
+          incoming().aiGenerationsUsed == existing().aiGenerationsUsed + 1 &&
+          incoming().aiGenerationsUsed <= existing().aiGenerationsLimit &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['aiGenerationsUsed', 'updatedAt'])
+        )
+      );
+      allow delete: if isValidId(orgId) && (isOrgOwner(orgId) || isAdmin());
+
+      // Organization Members Subcollection
+      match /members/{memberId} {
+        allow get: if isValidId(orgId) && isValidId(memberId) && (isOrgMember(orgId) || isOrgOwner(orgId) || isOwner(memberId) || isAdmin());
+        allow list: if isValidId(orgId) && (isOrgMember(orgId) || isOrgOwner(orgId) || isAdmin());
+        allow create: if isValidId(orgId) && isValidId(memberId) && isVerified() &&
+          isValidOrgMember(incoming(), orgId, memberId) &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time && (
+            // Org Owner adding themselves or a member directly
+            (
+              (isOrgOwner(orgId) ||
+               (existsAfter(/databases/$(database)/documents/organizations/$(orgId)) &&
+                getAfter(/databases/$(database)/documents/organizations/$(orgId)).data.ownerId == request.auth.uid)) &&
+              incoming().addedBy == request.auth.uid
+            ) ||
+            // Invited user accepting a verified pending invite matching their email and role
+            (
+              memberId == request.auth.uid &&
+              'inviteId' in incoming() &&
+              exists(/databases/$(database)/documents/organizations/$(orgId)/invites/$(incoming().inviteId)) &&
+              get(/databases/$(database)/documents/organizations/$(orgId)/invites/$(incoming().inviteId)).data.email == request.auth.token.email &&
+              get(/databases/$(database)/documents/organizations/$(orgId)/invites/$(incoming().inviteId)).data.status == 'pending' &&
+              get(/databases/$(database)/documents/organizations/$(orgId)/invites/$(incoming().inviteId)).data.role == incoming().role
+            )
+          );
+        allow update: if isValidId(orgId) && isValidId(memberId) &&
+          isValidOrgMember(incoming(), orgId, memberId) && (
+            isAdmin() || (
+              canManageOrgSettings(orgId) &&
+              incoming().uid == existing().uid &&
+              incoming().orgId == existing().orgId &&
+              incoming().createdAt == existing().createdAt &&
+              incoming().updatedAt == request.time &&
+              incoming().diff(existing()).affectedKeys().hasOnly(['role', 'updatedAt'])
+            )
+          );
+        allow delete: if isValidId(orgId) && isValidId(memberId) && (
+          isAdmin() ||
+          (canManageOrgSettings(orgId) && memberId != request.auth.uid) ||
+          isOwner(memberId)
+        );
+      }
+
+      // Organization Invites Subcollection
+      match /invites/{inviteId} {
+        allow get: if isValidId(orgId) && isValidId(inviteId) && (
+          isOrgMember(orgId) ||
+          isOrgOwner(orgId) ||
+          (isVerified() && existing().email == request.auth.token.email) ||
+          isAdmin()
+        );
+        allow list: if isValidId(orgId) && (isOrgMember(orgId) || isOrgOwner(orgId) || isAdmin());
+        allow create: if isValidId(orgId) && isValidId(inviteId) &&
+          canManageOrgSettings(orgId) &&
+          isValidOrgInvite(incoming(), orgId, inviteId) &&
+          incoming().invitedBy == request.auth.uid &&
+          incoming().status == 'pending' &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time;
+        allow update: if isValidId(orgId) && isValidId(inviteId) &&
+          isValidOrgInvite(incoming(), orgId, inviteId) && (
+            isAdmin() || (
+              existing().status == 'pending' &&
+              incoming().id == existing().id &&
+              incoming().orgId == existing().orgId &&
+              incoming().email == existing().email &&
+              incoming().role == existing().role &&
+              incoming().invitedBy == existing().invitedBy &&
+              incoming().createdAt == existing().createdAt &&
+              incoming().updatedAt == request.time &&
+              incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt']) && (
+                (isVerified() && existing().email == request.auth.token.email && incoming().status == 'accepted') ||
+                (canManageOrgSettings(orgId) && incoming().status == 'revoked')
+              )
+            )
+          );
+        allow delete: if isValidId(orgId) && isValidId(inviteId) && (canManageOrgSettings(orgId) || isAdmin());
+      }
+
+      // Organization Projects Subcollection
+      match /projects/{projectId} {
+        allow get: if isValidId(orgId) && isValidId(projectId) && (isOrgMember(orgId) || isOrgOwner(orgId) || isAdmin());
+        allow list: if isValidId(orgId) && (isOrgMember(orgId) || isOrgOwner(orgId) || isAdmin());
+        allow create: if isValidId(orgId) && isValidId(projectId) &&
+          canEditOrgProjects(orgId) &&
+          isValidEventProject(incoming(), orgId, projectId) &&
+          incoming().ownerId == request.auth.uid &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time;
+        allow update: if isValidId(orgId) && isValidId(projectId) &&
+          isValidEventProject(incoming(), orgId, projectId) && (
+            isAdmin() || (
+              canEditOrgProjects(orgId) &&
+              incoming().id == existing().id &&
+              incoming().orgId == existing().orgId &&
+              incoming().ownerId == existing().ownerId &&
+              incoming().createdAt == existing().createdAt &&
+              incoming().updatedAt == request.time &&
+              incoming().diff(existing()).affectedKeys().hasOnly([
+                'name', 'clientName', 'clientCompany', 'clientEmail', 'meetingPlanner',
+                'venueName', 'venueContact', 'city', 'state', 'startDate', 'endDate',
+                'showDays', 'loadInDays', 'attendeeCount', 'targetMargin',
+                'equipment', 'labor', 'travel', 'commissions', 'taxes', 'companyInfo',
+                'proposal', 'financialSummary', 'shareId', 'proposalStatus', 'activeVersionId',
+                'updatedAt'
+              ])
+            )
+          );
+        allow delete: if isValidId(orgId) && isValidId(projectId) && (canEditOrgProjects(orgId) || isAdmin());
+
+        // Project Snapshots Subcollection (Version Iterations)
+        match /snapshots/{snapshotId} {
+          allow get: if isValidId(orgId) && isValidId(projectId) && isValidId(snapshotId) &&
+            (isOrgMember(orgId) || isOrgOwner(orgId) || isAdmin());
+          allow list: if isValidId(orgId) && isValidId(projectId) &&
+            (isOrgMember(orgId) || isOrgOwner(orgId) || isAdmin());
+          allow create: if isValidId(orgId) && isValidId(projectId) && isValidId(snapshotId) &&
+            canEditOrgProjects(orgId) &&
+            exists(/databases/$(database)/documents/organizations/$(orgId)/projects/$(projectId)) &&
+            isValidProjectSnapshot(incoming(), orgId, projectId, snapshotId) &&
+            incoming().createdBy == request.auth.uid &&
+            incoming().createdAt == request.time;
+          allow update: if false;
+          allow delete: if isValidId(orgId) && isValidId(projectId) && isValidId(snapshotId) &&
+            (canEditOrgProjects(orgId) || isAdmin());
+        }
+      }
+    }
+
+    // Shared Client Proposal Portal (No list scraping allowed, stripped of internal costs/margins)
+    match /sharedProposals/{shareId} {
+      allow get: if isValidId(shareId) && shareId.size() >= 16;
+      allow list: if false;
+      allow create: if isValidId(shareId) && isVerified() &&
+        isValidSharedProposal(incoming(), shareId) &&
+        canEditOrgProjects(incoming().orgId) &&
+        incoming().ownerId == request.auth.uid &&
+        incoming().status == 'sent' &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isValidId(shareId) && isVerified() && isValidSharedProposal(incoming(), shareId) && (
+        isAdmin() || (
+          // Organization editors can republish/update proposal content
+          canEditOrgProjects(existing().orgId) &&
+          incoming().shareId == existing().shareId &&
+          incoming().orgId == existing().orgId &&
+          incoming().projectId == existing().projectId &&
+          incoming().ownerId == existing().ownerId &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time &&
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'projectName', 'clientName', 'clientCompany', 'venueName', 'city', 'state',
+            'startDate', 'endDate', 'showDays', 'attendeeCount', 'companyInfo',
+            'proposal', 'clientPricing', 'lineItems', 'status', 'updatedAt'
+          ])
+        ) || (
+          // Authenticated client review/sign-off while not yet approved
+          existing().status != 'approved' &&
+          incoming().shareId == existing().shareId &&
+          incoming().orgId == existing().orgId &&
+          incoming().projectId == existing().projectId &&
+          incoming().ownerId == existing().ownerId &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time &&
+          incoming().status in ['approved', 'revision_requested'] &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['status', 'clientSignedBy', 'clientFeedback', 'updatedAt'])
+        )
+      );
+      allow delete: if isValidId(shareId) && (canEditOrgProjects(existing().orgId) || isAdmin());
+    }
+  }
+}

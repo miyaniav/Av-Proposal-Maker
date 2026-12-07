@@ -1,0 +1,625 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Private user account profile isolated per authenticated user.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "email": {
+          "type": "string",
+          "format": "email",
+          "maxLength": 200
+        },
+        "displayName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "photoURL": {
+          "type": "string",
+          "maxLength": 500
+        },
+        "activeOrgId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["uid", "email", "displayName", "createdAt", "updatedAt"]
+    },
+    "UserMembership": {
+      "title": "UserMembership",
+      "description": "User-scoped index of organizations the user belongs to.",
+      "type": "object",
+      "properties": {
+        "orgId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "orgName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "role": {
+          "type": "string",
+          "enum": ["owner", "producer", "estimator", "viewer"]
+        },
+        "joinedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["orgId", "orgName", "role", "joinedAt"]
+    },
+    "Organization": {
+      "title": "Organization",
+      "description": "Multi-tenant AV production studio workspace with subscription tier and white-label branding.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "planId": {
+          "type": "string",
+          "enum": ["starter", "pro", "enterprise"]
+        },
+        "billingCycle": {
+          "type": "string",
+          "enum": ["monthly", "annual"]
+        },
+        "subscriptionStatus": {
+          "type": "string",
+          "enum": ["active", "trialing", "past_due"]
+        },
+        "aiGenerationsUsed": {
+          "type": "integer"
+        },
+        "aiGenerationsLimit": {
+          "type": "integer"
+        },
+        "maxProjects": {
+          "type": "integer"
+        },
+        "maxSeats": {
+          "type": "integer"
+        },
+        "companyInfo": {
+          "type": "object"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "id",
+        "name",
+        "ownerId",
+        "planId",
+        "billingCycle",
+        "subscriptionStatus",
+        "aiGenerationsUsed",
+        "aiGenerationsLimit",
+        "maxProjects",
+        "maxSeats",
+        "companyInfo",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "OrganizationMember": {
+      "title": "OrganizationMember",
+      "description": "Authorized team member within an organization workspace.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "orgId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "email": {
+          "type": "string",
+          "format": "email",
+          "maxLength": 200
+        },
+        "displayName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "role": {
+          "type": "string",
+          "enum": ["owner", "producer", "estimator", "viewer"]
+        },
+        "addedBy": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "inviteId": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["uid", "orgId", "email", "displayName", "role", "addedBy", "createdAt", "updatedAt"]
+    },
+    "OrganizationInvite": {
+      "title": "OrganizationInvite",
+      "description": "Pending invitation for a team member to join an organization.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "orgId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "orgName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "email": {
+          "type": "string",
+          "format": "email",
+          "maxLength": 200
+        },
+        "role": {
+          "type": "string",
+          "enum": ["producer", "estimator", "viewer"]
+        },
+        "status": {
+          "type": "string",
+          "enum": ["pending", "accepted", "revoked"]
+        },
+        "invitedBy": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["id", "orgId", "orgName", "email", "role", "status", "invitedBy", "createdAt", "updatedAt"]
+    },
+    "EventProjectDoc": {
+      "title": "EventProjectDoc",
+      "description": "Live event AV production quote, cost breakdown, and proposal document scoped to an organization.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "orgId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200
+        },
+        "clientName": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "clientCompany": {
+          "type": "string",
+          "maxLength": 160
+        },
+        "clientEmail": {
+          "type": "string",
+          "maxLength": 200
+        },
+        "meetingPlanner": {
+          "type": "string",
+          "maxLength": 160
+        },
+        "venueName": {
+          "type": "string",
+          "maxLength": 200
+        },
+        "venueContact": {
+          "type": "string",
+          "maxLength": 160
+        },
+        "city": {
+          "type": "string",
+          "maxLength": 100
+        },
+        "state": {
+          "type": "string",
+          "maxLength": 10
+        },
+        "startDate": {
+          "type": "string",
+          "maxLength": 20
+        },
+        "endDate": {
+          "type": "string",
+          "maxLength": 20
+        },
+        "showDays": {
+          "type": "integer"
+        },
+        "loadInDays": {
+          "type": "integer"
+        },
+        "attendeeCount": {
+          "type": "integer"
+        },
+        "targetMargin": {
+          "type": "number"
+        },
+        "equipment": {
+          "type": "array"
+        },
+        "labor": {
+          "type": "array"
+        },
+        "travel": {
+          "type": "object"
+        },
+        "commissions": {
+          "type": "object"
+        },
+        "taxes": {
+          "type": "object"
+        },
+        "companyInfo": {
+          "type": "object"
+        },
+        "proposal": {
+          "type": "object"
+        },
+        "financialSummary": {
+          "type": "object"
+        },
+        "shareId": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "proposalStatus": {
+          "type": "string",
+          "enum": ["draft", "sent", "approved", "revision_requested"]
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "id",
+        "orgId",
+        "ownerId",
+        "name",
+        "equipment",
+        "labor",
+        "travel",
+        "commissions",
+        "taxes",
+        "companyInfo",
+        "proposal",
+        "financialSummary",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "ProjectSnapshotDoc": {
+      "title": "ProjectSnapshotDoc",
+      "description": "Immutable version iteration snapshot of an EventProject stored under a project subcollection.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "orgId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "projectId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "versionNumber": {
+          "type": "integer"
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200
+        },
+        "notes": {
+          "type": "string",
+          "maxLength": 1000
+        },
+        "createdBy": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "equipment": {
+          "type": "array"
+        },
+        "labor": {
+          "type": "array"
+        },
+        "travel": {
+          "type": "object"
+        },
+        "commissions": {
+          "type": "object"
+        },
+        "taxes": {
+          "type": "object"
+        },
+        "proposal": {
+          "type": "object"
+        },
+        "financialSummary": {
+          "type": "object"
+        },
+        "showDays": {
+          "type": "integer"
+        },
+        "loadInDays": {
+          "type": "integer"
+        },
+        "attendeeCount": {
+          "type": "integer"
+        },
+        "targetMargin": {
+          "type": "number"
+        }
+      },
+      "required": [
+        "id",
+        "orgId",
+        "projectId",
+        "versionNumber",
+        "name",
+        "createdBy",
+        "createdAt",
+        "equipment",
+        "labor",
+        "travel",
+        "commissions",
+        "taxes",
+        "proposal",
+        "financialSummary"
+      ]
+    },
+    "SharedProposalDoc": {
+      "title": "SharedProposalDoc",
+      "description": "Sanitized client-facing proposal portal document with internal costs and margins stripped.",
+      "type": "object",
+      "properties": {
+        "shareId": {
+          "type": "string",
+          "minLength": 16,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "orgId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "projectId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "projectName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200
+        },
+        "clientName": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "clientCompany": {
+          "type": "string",
+          "maxLength": 160
+        },
+        "venueName": {
+          "type": "string",
+          "maxLength": 200
+        },
+        "city": {
+          "type": "string",
+          "maxLength": 100
+        },
+        "state": {
+          "type": "string",
+          "maxLength": 10
+        },
+        "startDate": {
+          "type": "string",
+          "maxLength": 20
+        },
+        "endDate": {
+          "type": "string",
+          "maxLength": 20
+        },
+        "showDays": {
+          "type": "integer"
+        },
+        "attendeeCount": {
+          "type": "integer"
+        },
+        "companyInfo": {
+          "type": "object"
+        },
+        "proposal": {
+          "type": "object"
+        },
+        "clientPricing": {
+          "type": "object"
+        },
+        "lineItems": {
+          "type": "array"
+        },
+        "status": {
+          "type": "string",
+          "enum": ["sent", "approved", "revision_requested"]
+        },
+        "clientSignedBy": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "clientFeedback": {
+          "type": "string",
+          "maxLength": 1000
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "shareId",
+        "orgId",
+        "projectId",
+        "ownerId",
+        "projectName",
+        "companyInfo",
+        "proposal",
+        "clientPricing",
+        "lineItems",
+        "status",
+        "createdAt",
+        "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Private user account profile."
+    },
+    "/users/{userId}/memberships/{orgId}": {
+      "schema": { "$ref": "#/entities/UserMembership" },
+      "description": "User's organization membership index."
+    },
+    "/organizations/{orgId}": {
+      "schema": { "$ref": "#/entities/Organization" },
+      "description": "Multi-tenant AV production studio organization workspace."
+    },
+    "/organizations/{orgId}/members/{memberId}": {
+      "schema": { "$ref": "#/entities/OrganizationMember" },
+      "description": "Organization team members and RBAC roles."
+    },
+    "/organizations/{orgId}/invites/{inviteId}": {
+      "schema": { "$ref": "#/entities/OrganizationInvite" },
+      "description": "Pending and processed team member invitations."
+    },
+    "/organizations/{orgId}/projects/{projectId}": {
+      "schema": { "$ref": "#/entities/EventProjectDoc" },
+      "description": "Event production budgets and proposal projects."
+    },
+    "/organizations/{orgId}/projects/{projectId}/snapshots/{snapshotId}": {
+      "schema": { "$ref": "#/entities/ProjectSnapshotDoc" },
+      "description": "Frozen budget iteration snapshots."
+    },
+    "/sharedProposals/{shareId}": {
+      "schema": { "$ref": "#/entities/SharedProposalDoc" },
+      "description": "Sanitized read-and-approve client proposal links."
+    }
+  }
+}

@@ -1,0 +1,6 @@
+{
+  "name": "Event Production Calculator & Proposal Studio",
+  "description": "Professional AV event project calculator for commissions, state taxes, rent vs buy equipment modeling, W-2 vs 1099 labor burden, logistics trucking, and multi-section technical proposal generation.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

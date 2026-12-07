@@ -1,0 +1,982 @@
+/**
+ * @license
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import React, { useState, useEffect, useRef } from 'react';
+import {
+  FileText,
+  Layers,
+  Users,
+  Truck,
+  PieChart,
+  Calculator,
+  Menu,
+  X,
+  Plus,
+  History,
+  Calendar as CalendarIcon,
+  Building2,
+} from 'lucide-react';
+import { User, onAuthStateChanged, signInWithPopup, signOut } from 'firebase/auth';
+import { EventProject, ProjectSnapshot, CompanyInfo } from './types/project';
+import {
+  BillingCycle,
+  Organization,
+  OrganizationInvite,
+  OrganizationMember,
+  OrgRole,
+  PlanId,
+  UserMembership,
+} from './types/saas';
+import { createDefaultProject, createSampleMultiProjects } from './data/presets';
+import { SAAS_PLANS } from './data/plans';
+import { calculateProjectFinancials, formatCurrency, formatPercent } from './utils/calculator';
+import { auth, googleProvider } from './lib/firebase';
+import {
+  acceptOrgInvite,
+  createNewOrganization,
+  createProjectInCloud,
+  ensureUserAndWorkspaces,
+  incrementOrganizationAiUsage,
+  inviteOrgMember,
+  loadOrganizationWorkspace,
+  publishClientProposalPortal,
+  removeOrgMember,
+  revokeOrgInvite,
+  saveSnapshotInCloud,
+  setActiveOrganizationForUser,
+  updateOrganizationBranding,
+  updateOrganizationPlan,
+  updateOrgMemberRole,
+  updateProjectInCloud,
+} from './services/saasStore';
+import { Header } from './components/Header';
+import { ProjectOverviewTab } from './components/ProjectOverviewTab';
+import { EquipmentTab } from './components/EquipmentTab';
+import { LaborTab } from './components/LaborTab';
+import { TravelTab } from './components/TravelTab';
+import { FinancialSummaryTab } from './components/FinancialSummaryTab';
+import { ProposalStudioTab } from './components/ProposalStudioTab';
+import { VersionsTab } from './components/VersionsTab';
+import { ResourceCalendarTab } from './components/ResourceCalendarTab';
+import { WorkspaceBillingTab } from './components/WorkspaceBillingTab';
+import { SaaSLandingView } from './components/SaaSLandingView';
+import { ClientProposalPortal } from './components/ClientProposalPortal';
+import { SaveSnapshotModal } from './components/SaveSnapshotModal';
+import { PrintProposalView } from './components/PrintProposalView';
+import { AIAdvisorDrawer } from './components/AIAdvisorDrawer';
+
+type ActiveTab =
+  | 'overview'
+  | 'equipment'
+  | 'labor'
+  | 'travel'
+  | 'financial'
+  | 'proposal'
+  | 'versions'
+  | 'calendar'
+  | 'workspace';
+
+const LOCAL_STORAGE_KEY = 'in_the_wind_av_projects_v1';
+
+export default function App() {
+  // Check URL for shared client proposal portal (?proposal=...)
+  const [sharedProposalId, setSharedProposalId] = useState<string | null>(() => {
+    try {
+      const params = new URLSearchParams(window.location.search);
+      return params.get('proposal');
+    } catch {
+      return null;
+    }
+  });
+
+  // Firebase Auth state
+  const [authReady, setAuthReady] = useState(false);
+  const [currentUser, setCurrentUser] = useState<User | null>(null);
+  const [isSigningIn, setIsSigningIn] = useState(false);
+  const [authError, setAuthError] = useState<string | null>(null);
+  const [sandboxMode, setSandboxMode] = useState(false);
+
+  // Multi-Tenant SaaS Organization State
+  const [workspaceLoading, setWorkspaceLoading] = useState(false);
+  const [organization, setOrganization] = useState<Organization | null>(null);
+  const [memberships, setMemberships] = useState<UserMembership[]>([]);
+  const [members, setMembers] = useState<OrganizationMember[]>([]);
+  const [invites, setInvites] = useState<OrganizationInvite[]>([]);
+  const [pendingUserInvites, setPendingUserInvites] = useState<OrganizationInvite[]>([]);
+
+  // Projects State (Cloud when authenticated, LocalStorage in sandbox)
+  const [projects, setProjects] = useState<EventProject[]>(() => {
+    try {
+      const saved = localStorage.getItem(LOCAL_STORAGE_KEY);
+      if (saved) {
+        const parsed = JSON.parse(saved);
+        if (Array.isArray(parsed) && parsed.length > 0) {
+          return parsed;
+        }
+      }
+    } catch (e) {
+      console.warn('Failed to load projects from localStorage:', e);
+    }
+    return createSampleMultiProjects();
+  });
+
+  const [activeProjectId, setActiveProjectId] = useState<string>(() => {
+    return projects[0]?.id || 'proj-summit-2026';
+  });
+
+  const [activeTab, setActiveTab] = useState<ActiveTab>('overview');
+  const [showPrintModal, setShowPrintModal] = useState<boolean>(false);
+  const [showAIAdvisor, setShowAIAdvisor] = useState<boolean>(false);
+  const [showSaveSnapshotModal, setShowSaveSnapshotModal] = useState<boolean>(false);
+  const [advisorInitialQuery, setAdvisorInitialQuery] = useState<string>('');
+  const [mobileSidebarOpen, setMobileSidebarOpen] = useState<boolean>(false);
+  const [bannerMessage, setBannerMessage] = useState<string | null>(null);
+  const [syncState, setSyncState] = useState<'idle' | 'saving' | 'saved'>('idle');
+
+  const saveTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  // Listen to Firebase Auth state
+  useEffect(() => {
+    const unsubscribe = onAuthStateChanged(auth, (user) => {
+      setCurrentUser(user);
+      setAuthReady(true);
+      if (user) {
+        setSandboxMode(false);
+        setAuthError(null);
+      }
+    });
+    return () => unsubscribe();
+  }, []);
+
+  // Load multi-tenant workspace when signed in
+  const uid = currentUser?.uid || '';
+  useEffect(() => {
+    if (!authReady || !uid || !currentUser) return;
+    let active = true;
+
+    const initWorkspace = async () => {
+      setWorkspaceLoading(true);
+      try {
+        const { profile, memberships: userMems, pendingInvites } =
+          await ensureUserAndWorkspaces(currentUser);
+        if (!active) return;
+
+        setMemberships(userMems);
+        setPendingUserInvites(pendingInvites);
+
+        const targetOrgId =
+          profile.activeOrgId && userMems.some((m) => m.orgId === profile.activeOrgId)
+            ? profile.activeOrgId
+            : userMems[0]?.orgId;
+
+        if (targetOrgId) {
+          const ws = await loadOrganizationWorkspace(targetOrgId);
+          if (!active) return;
+          setOrganization(ws.organization);
+          setMembers(ws.members);
+          setInvites(ws.invites);
+          if (ws.projects.length > 0) {
+            setProjects(ws.projects);
+            setActiveProjectId(ws.projects[0].id);
+          } else {
+            const starterProj = createDefaultProject();
+            starterProj.id = `proj_${Date.now()}`;
+            starterProj.companyInfo = ws.organization.companyInfo;
+            await createProjectInCloud(ws.organization.id, starterProj, uid);
+            if (!active) return;
+            setProjects([starterProj]);
+            setActiveProjectId(starterProj.id);
+          }
+        }
+      } catch (err: any) {
+        console.error('Failed to initialize workspace:', err);
+        if (active) {
+          setBannerMessage(err.message || 'Unable to load workspace from cloud.');
+        }
+      } finally {
+        if (active) setWorkspaceLoading(false);
+      }
+    };
+
+    initWorkspace();
+    return () => {
+      active = false;
+    };
+  }, [authReady, uid]);
+
+  // Persist locally only when in sandbox mode
+  useEffect(() => {
+    if (currentUser || !sandboxMode) return;
+    try {
+      localStorage.setItem(LOCAL_STORAGE_KEY, JSON.stringify(projects));
+    } catch (e) {
+      console.warn('Failed to save sandbox projects:', e);
+    }
+  }, [projects, currentUser, sandboxMode]);
+
+  useEffect(() => {
+    return () => {
+      if (saveTimeoutRef.current) {
+        clearTimeout(saveTimeoutRef.current);
+      }
+    };
+  }, []);
+
+  const currentProject =
+    projects.find((p) => p.id === activeProjectId) || projects[0] || createDefaultProject();
+
+  const currentUserRole: OrgRole =
+    members.find((m) => m.uid === uid)?.role ||
+    (organization?.ownerId === uid ? 'owner' : 'producer');
+
+  const isReadOnlyRole = Boolean(currentUser && organization && currentUserRole === 'viewer');
+
+  const handleSignIn = async () => {
+    setIsSigningIn(true);
+    setAuthError(null);
+    try {
+      await signInWithPopup(auth, googleProvider);
+    } catch (err: any) {
+      console.error('Google sign-in error:', err);
+      setAuthError(err.message || 'Sign-in was cancelled or blocked.');
+    } finally {
+      setIsSigningIn(false);
+    }
+  };
+
+  const handleSignOut = async () => {
+    await signOut(auth);
+    setOrganization(null);
+    setMemberships([]);
+    setMembers([]);
+    setInvites([]);
+    setPendingUserInvites([]);
+    setSandboxMode(false);
+  };
+
+  const handleSwitchOrg = async (orgId: string) => {
+    if (!currentUser) return;
+    setWorkspaceLoading(true);
+    try {
+      await setActiveOrganizationForUser(currentUser.uid, orgId);
+      const ws = await loadOrganizationWorkspace(orgId);
+      setOrganization(ws.organization);
+      setMembers(ws.members);
+      setInvites(ws.invites);
+      if (ws.projects.length > 0) {
+        setProjects(ws.projects);
+        setActiveProjectId(ws.projects[0].id);
+      } else {
+        const fresh = createDefaultProject();
+        fresh.id = `proj_${Date.now()}`;
+        fresh.companyInfo = ws.organization.companyInfo;
+        await createProjectInCloud(ws.organization.id, fresh, currentUser.uid);
+        setProjects([fresh]);
+        setActiveProjectId(fresh.id);
+      }
+    } catch (err: any) {
+      setBannerMessage(err.message || 'Unable to switch workspace.');
+    } finally {
+      setWorkspaceLoading(false);
+    }
+  };
+
+  const handleCreateOrg = async (orgName: string) => {
+    if (!currentUser) return;
+    const newMembership = await createNewOrganization(currentUser, orgName);
+    setMemberships((prev) => [...prev, newMembership]);
+    await handleSwitchOrg(newMembership.orgId);
+  };
+
+  const handleUpdateProject = (updated: EventProject) => {
+    if (isReadOnlyRole) {
+      setBannerMessage('Viewer role has read-only access. Ask a workspace owner to upgrade your role.');
+      return;
+    }
+
+    const recalculatedFinancials = calculateProjectFinancials(
+      updated.equipment,
+      updated.labor,
+      updated.travel,
+      updated.commissions,
+      updated.taxes,
+      updated.showDays
+    );
+
+    const projectWithRecalculated: EventProject = {
+      ...updated,
+      financialSummary: recalculatedFinancials,
+      updatedAt: new Date().toISOString(),
+    };
+
+    setProjects((prev) =>
+      prev.map((p) => (p.id === updated.id ? projectWithRecalculated : p))
+    );
+
+    // Debounced Firestore persistence (avoids per-keystroke write amplification)
+    if (currentUser && organization) {
+      setSyncState('saving');
+      if (saveTimeoutRef.current) {
+        clearTimeout(saveTimeoutRef.current);
+      }
+      const orgIdSnapshot = organization.id;
+      const ownerSnapshot = projectWithRecalculated.ownerId || currentUser.uid;
+      saveTimeoutRef.current = setTimeout(() => {
+        updateProjectInCloud(orgIdSnapshot, projectWithRecalculated, ownerSnapshot)
+          .then(() => setSyncState('saved'))
+          .catch((err) => {
+            console.error('Cloud save failed:', err);
+            setBannerMessage(err.message || 'Failed to sync changes to cloud.');
+          });
+      }, 1400);
+    }
+  };
+
+  const handleCreateNewProject = async () => {
+    if (isReadOnlyRole) {
+      setBannerMessage('Viewer role cannot create new projects.');
+      return;
+    }
+
+    if (currentUser && organization && projects.length >= organization.maxProjects) {
+      setBannerMessage(
+        `Project limit reached (${organization.maxProjects} active projects on your plan). Upgrade in Workspace & Billing to add more.`
+      );
+      setActiveTab('workspace');
+      return;
+    }
+
+    const newProject = createDefaultProject();
+    newProject.id = `proj_${Date.now()}`;
+    newProject.name = 'New Live Event Production Proposal';
+    newProject.clientName = 'Corporate Event Client';
+    newProject.clientCompany = 'Apex Global Technologies';
+    newProject.venueName = 'Grand Convention Ballroom';
+    newProject.versions = [];
+    newProject.updatedAt = new Date().toISOString();
+    if (organization) {
+      newProject.companyInfo = organization.companyInfo;
+      newProject.orgId = organization.id;
+    }
+
+    if (currentUser && organization) {
+      try {
+        await createProjectInCloud(organization.id, newProject, currentUser.uid);
+      } catch (err: any) {
+        setBannerMessage(err.message || 'Could not create project in cloud.');
+        return;
+      }
+    }
+
+    setProjects((prev) => [newProject, ...prev]);
+    setActiveProjectId(newProject.id);
+    setActiveTab('overview');
+  };
+
+  const handleSaveSnapshot = async (name: string, notes: string) => {
+    if (isReadOnlyRole) {
+      setBannerMessage('Viewer role cannot capture snapshots.');
+      return;
+    }
+
+    const currentPlan = organization ? SAAS_PLANS[organization.planId] : null;
+    if (
+      currentPlan &&
+      (currentProject.versions?.length || 0) >= currentPlan.maxSnapshotsPerProject
+    ) {
+      setBannerMessage(
+        `Snapshot limit reached (${currentPlan.maxSnapshotsPerProject} snapshots per project on ${currentPlan.name}). Upgrade your plan for more iterations.`
+      );
+      setActiveTab('workspace');
+      return;
+    }
+
+    const nextVer = (currentProject.versions?.length || 0) + 1;
+    const newSnapshot: ProjectSnapshot = {
+      id: `snap_${Date.now()}`,
+      versionNumber: nextVer,
+      name,
+      notes,
+      createdAt: new Date().toISOString(),
+      equipment: JSON.parse(JSON.stringify(currentProject.equipment)),
+      labor: JSON.parse(JSON.stringify(currentProject.labor)),
+      travel: JSON.parse(JSON.stringify(currentProject.travel)),
+      commissions: JSON.parse(JSON.stringify(currentProject.commissions)),
+      taxes: JSON.parse(JSON.stringify(currentProject.taxes)),
+      proposal: JSON.parse(JSON.stringify(currentProject.proposal)),
+      financialSummary: JSON.parse(JSON.stringify(currentProject.financialSummary)),
+      showDays: currentProject.showDays,
+      loadInDays: currentProject.loadInDays,
+      attendeeCount: currentProject.attendeeCount,
+      targetMargin: currentProject.targetMargin,
+    };
+
+    if (currentUser && organization) {
+      try {
+        await saveSnapshotInCloud(organization.id, currentProject.id, newSnapshot, currentUser.uid);
+      } catch (err: any) {
+        setBannerMessage(err.message || 'Could not save snapshot to cloud.');
+        return;
+      }
+    }
+
+    const updated = {
+      ...currentProject,
+      versions: [newSnapshot, ...(currentProject.versions || [])],
+      updatedAt: new Date().toISOString(),
+    };
+    setProjects((prev) => prev.map((p) => (p.id === updated.id ? updated : p)));
+  };
+
+  const handleOpenAdvisorWithQuery = (query: string) => {
+    setAdvisorInitialQuery(query);
+    setShowAIAdvisor(true);
+  };
+
+  const handleAiConsumed = async () => {
+    if (!currentUser || !organization) return;
+    try {
+      await incrementOrganizationAiUsage(organization.id);
+      setOrganization((prev) =>
+        prev ? { ...prev, aiGenerationsUsed: prev.aiGenerationsUsed + 1 } : prev
+      );
+    } catch (err) {
+      console.warn('Could not increment AI usage counter:', err);
+    }
+  };
+
+  const handlePublishClientPortal = async (): Promise<string | null> => {
+    if (!currentUser || !organization) return null;
+    const shareId = await publishClientProposalPortal(
+      organization.id,
+      currentProject,
+      currentUser.uid
+    );
+    const updatedProj: EventProject = {
+      ...currentProject,
+      shareId,
+      proposalStatus: 'sent',
+    };
+    setProjects((prev) => prev.map((p) => (p.id === updatedProj.id ? updatedProj : p)));
+    return shareId;
+  };
+
+  const handleOpenClientPortal = (shareId: string) => {
+    const url = new URL(window.location.href);
+    url.searchParams.set('proposal', shareId);
+    window.history.pushState({}, '', url.toString());
+    setSharedProposalId(shareId);
+  };
+
+  const handleExitClientPortal = () => {
+    const url = new URL(window.location.href);
+    url.searchParams.delete('proposal');
+    window.history.pushState({}, '', url.toString());
+    setSharedProposalId(null);
+  };
+
+  const handleExportJSON = () => {
+    const dataStr =
+      'data:text/json;charset=utf-8,' +
+      encodeURIComponent(JSON.stringify(currentProject, null, 2));
+    const downloadAnchor = document.createElement('a');
+    downloadAnchor.setAttribute('href', dataStr);
+    downloadAnchor.setAttribute(
+      'download',
+      `${currentProject.name.toLowerCase().replace(/[^a-z0-9]/g, '_')}_quote.json`
+    );
+    document.body.appendChild(downloadAnchor);
+    downloadAnchor.click();
+    downloadAnchor.remove();
+  };
+
+  const handleImportJSON = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+
+    const reader = new FileReader();
+    reader.onload = async (event) => {
+      try {
+        const imported = JSON.parse(event.target?.result as string);
+        if (imported && imported.name && Array.isArray(imported.equipment)) {
+          imported.id = `proj_imported_${Date.now()}`;
+          imported.financialSummary = calculateProjectFinancials(
+            imported.equipment,
+            imported.labor,
+            imported.travel,
+            imported.commissions,
+            imported.taxes,
+            imported.showDays
+          );
+          if (organization) {
+            imported.companyInfo = organization.companyInfo;
+          }
+          if (currentUser && organization) {
+            await createProjectInCloud(organization.id, imported, currentUser.uid);
+          }
+          setProjects((prev) => [imported, ...prev]);
+          setActiveProjectId(imported.id);
+        } else {
+          setBannerMessage('Invalid project JSON file format.');
+        }
+      } catch {
+        setBannerMessage('Could not parse imported JSON file.');
+      }
+    };
+    reader.readAsText(file);
+    e.target.value = '';
+  };
+
+  // SaaS Plan & Workspace mutation handlers
+  const handleUpdatePlan = async (planId: PlanId, cycle: BillingCycle) => {
+    if (!organization) return;
+    await updateOrganizationPlan(organization.id, planId, cycle);
+    const plan = SAAS_PLANS[planId];
+    setOrganization((prev) =>
+      prev
+        ? {
+            ...prev,
+            planId,
+            billingCycle: cycle,
+            subscriptionStatus: 'active',
+            aiGenerationsLimit: plan.aiGenerationsLimit,
+            maxProjects: plan.maxProjects,
+            maxSeats: plan.maxSeats,
+          }
+        : prev
+    );
+  };
+
+  const handleUpdateBranding = async (orgName: string, companyInfo: CompanyInfo) => {
+    if (!organization || !currentUser) return;
+    await updateOrganizationBranding(organization.id, orgName, companyInfo, currentUser.uid);
+    setOrganization((prev) => (prev ? { ...prev, name: orgName, companyInfo } : prev));
+    setMemberships((prev) =>
+      prev.map((m) => (m.orgId === organization.id ? { ...m, orgName } : m))
+    );
+    setProjects((prev) => prev.map((p) => ({ ...p, companyInfo })));
+  };
+
+  const handleInviteMember = async (email: string, role: Exclude<OrgRole, 'owner'>) => {
+    if (!organization || !currentUser) return;
+    const inv = await inviteOrgMember(
+      organization.id,
+      organization.name,
+      email,
+      role,
+      currentUser.uid
+    );
+    setInvites((prev) => [inv, ...prev]);
+  };
+
+  const handleRevokeInvite = async (inviteId: string) => {
+    if (!organization) return;
+    await revokeOrgInvite(organization.id, inviteId);
+    setInvites((prev) =>
+      prev.map((i) => (i.id === inviteId ? { ...i, status: 'revoked' } : i))
+    );
+  };
+
+  const handleAcceptInvite = async (invite: OrganizationInvite) => {
+    if (!currentUser) return;
+    await acceptOrgInvite(currentUser, invite);
+    setPendingUserInvites((prev) => prev.filter((i) => i.id !== invite.id));
+    setMemberships((prev) => [
+      ...prev,
+      { orgId: invite.orgId, orgName: invite.orgName, role: invite.role },
+    ]);
+    await handleSwitchOrg(invite.orgId);
+  };
+
+  const handleUpdateMemberRole = async (memberId: string, role: OrgRole) => {
+    if (!organization) return;
+    await updateOrgMemberRole(organization.id, memberId, role);
+    setMembers((prev) => prev.map((m) => (m.uid === memberId ? { ...m, role } : m)));
+  };
+
+  const handleRemoveMember = async (memberId: string) => {
+    if (!organization) return;
+    await removeOrgMember(organization.id, memberId);
+    setMembers((prev) => prev.filter((m) => m.uid !== memberId));
+  };
+
+  // 1. Client Portal Standalone View
+  if (sharedProposalId) {
+    return (
+      <ClientProposalPortal
+        shareId={sharedProposalId}
+        currentUser={currentUser}
+        onSignIn={handleSignIn}
+        onExitPortal={handleExitClientPortal}
+      />
+    );
+  }
+
+  // 2. Auth Initializing Skeleton
+  if (!authReady || (currentUser && workspaceLoading && !organization)) {
+    return (
+      <div className="h-screen w-screen bg-[var(--bg)] text-[var(--ink)] flex items-center justify-center p-6">
+        <div className="luxury-card p-10 bg-white text-center space-y-2 max-w-md w-full">
+          <p className="mono text-xs font-bold text-[var(--accent)] tracking-widest">
+            PREPARING STUDIO
+          </p>
+          <p className="serif text-2xl font-medium text-slate-950">
+            Loading your workspace...
+          </p>
+        </div>
+      </div>
+    );
+  }
+
+  // 3. Public SaaS Landing & Pricing Gateway (when unauthenticated & not in sandbox)
+  if (!currentUser && !sandboxMode) {
+    return (
+      <SaaSLandingView
+        onSignIn={handleSignIn}
+        onEnterSandbox={() => setSandboxMode(true)}
+        isSigningIn={isSigningIn}
+        authError={authError}
+      />
+    );
+  }
+
+  const brandName = organization?.name || currentProject.companyInfo?.companyName || 'IN THE WIND';
+
+  const navLinks: Array<{ id: ActiveTab; num: string; label: string; icon: any; count?: number }> = [
+    { id: 'overview', num: '01.', label: 'Setup', icon: Calculator },
+    { id: 'equipment', num: '02.', label: 'Inventory', icon: Layers },
+    { id: 'labor', num: '03.', label: 'Personnel', icon: Users },
+    { id: 'travel', num: '04.', label: 'Logistics', icon: Truck },
+    { id: 'financial', num: '05.', label: 'Analysis', icon: PieChart },
+    { id: 'proposal', num: '06.', label: 'Proposal', icon: FileText },
+    {
+      id: 'versions',
+      num: '07.',
+      label: 'Iterations',
+      icon: History,
+      count: currentProject.versions?.length || 0,
+    },
+    { id: 'calendar', num: '08.', label: 'Calendar', icon: CalendarIcon },
+    { id: 'workspace', num: '09.', label: 'Workspace', icon: Building2 },
+  ];
+
+  return (
+    <div className="h-screen w-screen overflow-hidden flex flex-col md:grid md:grid-cols-[280px_1fr] bg-[var(--bg)] text-[var(--ink)] font-sans antialiased">
+      {/* Mobile Header Bar */}
+      <div className="md:hidden flex items-center justify-between p-4 bg-white border-b border-[var(--ink-faint)]">
+        <div className="min-w-0">
+          <h2 className="serif text-xl font-semibold tracking-tight truncate">{brandName}</h2>
+          <p className="mono text-[10px] opacity-60">AV STUDIO PRO</p>
+        </div>
+        <button
+          onClick={() => setMobileSidebarOpen(!mobileSidebarOpen)}
+          className="p-2 text-slate-700"
+        >
+          {mobileSidebarOpen ? <X className="w-5 h-5" /> : <Menu className="w-5 h-5" />}
+        </button>
+      </div>
+
+      {/* Sidebar Navigation */}
+      <nav
+        className={`${
+          mobileSidebarOpen ? 'fixed inset-0 z-50 flex' : 'hidden'
+        } md:flex flex-col bg-white border-r border-[var(--ink-faint)] py-6 h-full overflow-y-auto z-40`}
+      >
+        {/* Logo & Workspace Area */}
+        <div className="px-7 pb-6 border-b border-[var(--ink-faint)] mb-4">
+          <div className="flex items-center justify-between gap-2">
+            <div className="min-w-0">
+              <h2 className="serif text-2xl font-bold tracking-tight text-slate-950 truncate">
+                {brandName}
+              </h2>
+              <p className="mono text-[10px] text-slate-500 tracking-wider">
+                {sandboxMode ? 'SANDBOX STUDIO' : `${organization?.planId?.toUpperCase() || 'PRO'} WORKSPACE`}
+              </p>
+            </div>
+            {mobileSidebarOpen && (
+              <button
+                onClick={() => setMobileSidebarOpen(false)}
+                className="md:hidden p-1 text-slate-500"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            )}
+          </div>
+
+          {/* Quick Project Switcher */}
+          <div className="mt-4 pt-4 border-t border-[var(--ink-faint)]">
+            <span className="mono text-[9px] text-[var(--ink-muted)] block mb-1">
+              ACTIVE PROJECT ({projects.length})
+            </span>
+            <div className="flex items-center gap-1.5">
+              <select
+                value={activeProjectId}
+                onChange={(e) => setActiveProjectId(e.target.value)}
+                className="mono text-xs w-full bg-[var(--bg)] border border-[var(--ink-faint)] rounded py-1 px-2 focus:outline-none cursor-pointer truncate"
+              >
+                {projects.map((p) => (
+                  <option key={p.id} value={p.id}>
+                    {p.name}
+                  </option>
+                ))}
+              </select>
+              <button
+                onClick={handleCreateNewProject}
+                className="p-1 hover:bg-slate-100 rounded text-slate-600 transition cursor-pointer"
+                title="Create New Project"
+              >
+                <Plus className="w-4 h-4" />
+              </button>
+            </div>
+          </div>
+        </div>
+
+        {/* Numbered Navigation Links */}
+        <div className="flex flex-col space-y-0.5">
+          {navLinks.map((link) => {
+            const isActive = activeTab === link.id;
+            return (
+              <button
+                key={link.id}
+                onClick={() => {
+                  setActiveTab(link.id);
+                  setMobileSidebarOpen(false);
+                }}
+                className={`px-7 py-3 text-left text-sm transition flex items-center justify-between cursor-pointer ${
+                  isActive
+                    ? 'text-[var(--ink)] bg-[var(--bg)] font-semibold border-r-2 border-[var(--accent)]'
+                    : 'text-[var(--ink-muted)] hover:text-[var(--ink)] hover:bg-slate-50'
+                }`}
+              >
+                <div className="flex items-center gap-3">
+                  <span className="mono text-xs font-bold text-[var(--accent)]">
+                    {link.num}
+                  </span>
+                  <span className="sans text-xs uppercase tracking-wider font-semibold">
+                    {link.label}
+                  </span>
+                </div>
+                {typeof link.count === 'number' && (
+                  <span className="mono text-[10px] font-bold text-[var(--ink-muted)] tabular-nums">
+                    {link.count}
+                  </span>
+                )}
+              </button>
+            );
+          })}
+        </div>
+
+        {/* Bottom Sidebar Widget: Project Margin */}
+        <div className="mt-auto px-6 pt-5">
+          <div className="luxury-card p-4 space-y-1">
+            <p className="mono text-[10px] font-bold text-[var(--ink-muted)]">
+              PROJECT MARGIN
+            </p>
+            <p className="serif text-3xl font-normal text-slate-950 tabular-nums">
+              {formatPercent(currentProject.financialSummary.netMarginPercent)}
+            </p>
+            <div className="flex justify-between items-center pt-2 border-t border-[var(--ink-faint)] mono text-[10px] tabular-nums">
+              <span className="text-[var(--ink-muted)]">Net Profit:</span>
+              <span className="font-bold text-emerald-700">
+                {formatCurrency(currentProject.financialSummary.netProfit)}
+              </span>
+            </div>
+          </div>
+        </div>
+      </nav>
+
+      {/* Main Content Area */}
+      <div className="flex flex-col h-full overflow-hidden">
+        {/* Top Header */}
+        <Header
+          project={currentProject}
+          projectsList={projects.map((p) => ({
+            id: p.id,
+            name: p.name,
+            client: p.clientName,
+            updatedAt: p.updatedAt,
+          }))}
+          activeProjectId={activeProjectId}
+          onSelectProject={(id) => setActiveProjectId(id)}
+          onNewProject={handleCreateNewProject}
+          onOpenAIAdvisor={() => {
+            setAdvisorInitialQuery('');
+            setShowAIAdvisor(true);
+          }}
+          onPrintPreview={() => setShowPrintModal(true)}
+          onExportJSON={handleExportJSON}
+          onImportJSON={handleImportJSON}
+          onOpenSaveModal={() => setShowSaveSnapshotModal(true)}
+          onNavigateToVersions={() => setActiveTab('versions')}
+          isSandbox={sandboxMode || !currentUser}
+          organization={organization}
+          userEmail={currentUser?.email}
+          onSignIn={handleSignIn}
+          onSignOut={handleSignOut}
+          onNavigateToWorkspace={() => setActiveTab('workspace')}
+        />
+
+        {/* Workspace Notifications */}
+        {bannerMessage && (
+          <div className="no-print px-8 py-2.5 bg-amber-50 border-b border-amber-200 flex items-center justify-between text-xs text-amber-900">
+            <span>{bannerMessage}</span>
+            <button
+              onClick={() => setBannerMessage(null)}
+              className="p-1 hover:text-amber-950 cursor-pointer"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+        )}
+
+        {/* Scrollable Workspace */}
+        <main className="flex-1 overflow-y-auto px-6 sm:px-12 py-10">
+          {activeTab === 'overview' && (
+            <ProjectOverviewTab
+              project={currentProject}
+              onChange={handleUpdateProject}
+            />
+          )}
+
+          {activeTab === 'equipment' && (
+            <EquipmentTab
+              project={currentProject}
+              onChange={handleUpdateProject}
+              onOpenAdvisor={handleOpenAdvisorWithQuery}
+            />
+          )}
+
+          {activeTab === 'labor' && (
+            <LaborTab
+              project={currentProject}
+              onChange={handleUpdateProject}
+              onOpenAdvisor={handleOpenAdvisorWithQuery}
+            />
+          )}
+
+          {activeTab === 'travel' && (
+            <TravelTab
+              project={currentProject}
+              onChange={handleUpdateProject}
+            />
+          )}
+
+          {activeTab === 'financial' && (
+            <FinancialSummaryTab
+              project={currentProject}
+              onOpenAdvisor={handleOpenAdvisorWithQuery}
+            />
+          )}
+
+          {activeTab === 'proposal' && (
+            <ProposalStudioTab
+              project={currentProject}
+              onChange={handleUpdateProject}
+              onPrintPreview={() => setShowPrintModal(true)}
+              isAuthenticated={Boolean(currentUser)}
+              onSignIn={handleSignIn}
+              onPublishClientPortal={currentUser && organization ? handlePublishClientPortal : undefined}
+              onOpenClientPortal={handleOpenClientPortal}
+              onAiConsumed={handleAiConsumed}
+            />
+          )}
+
+          {activeTab === 'versions' && (
+            <VersionsTab
+              project={currentProject}
+              onChange={handleUpdateProject}
+              onOpenAdvisor={handleOpenAdvisorWithQuery}
+              onOpenSaveModal={() => setShowSaveSnapshotModal(true)}
+            />
+          )}
+
+          {activeTab === 'calendar' && (
+            <ResourceCalendarTab
+              projects={projects}
+              activeProjectId={activeProjectId}
+              onSelectProject={(id) => setActiveProjectId(id)}
+              onOpenAdvisor={handleOpenAdvisorWithQuery}
+            />
+          )}
+
+          {activeTab === 'workspace' && (
+            <WorkspaceBillingTab
+              isSandbox={sandboxMode || !currentUser}
+              organization={organization}
+              memberships={memberships}
+              members={members}
+              invites={invites}
+              pendingUserInvites={pendingUserInvites}
+              projectsCount={projects.length}
+              currentUserId={uid}
+              currentUserRole={currentUserRole}
+              onSignIn={handleSignIn}
+              onSwitchOrg={handleSwitchOrg}
+              onCreateOrg={handleCreateOrg}
+              onUpdatePlan={handleUpdatePlan}
+              onUpdateBranding={handleUpdateBranding}
+              onInviteMember={handleInviteMember}
+              onRevokeInvite={handleRevokeInvite}
+              onAcceptInvite={handleAcceptInvite}
+              onUpdateMemberRole={handleUpdateMemberRole}
+              onRemoveMember={handleRemoveMember}
+            />
+          )}
+        </main>
+
+        {/* Quiet Action Footer */}
+        <footer className="no-print px-8 py-3 border-t border-[var(--ink-faint)] bg-white/80 backdrop-blur-md flex flex-wrap items-center justify-between gap-4 text-xs tabular-nums">
+          <div className="mono text-[11px] font-bold text-slate-800">
+            Invoice Total: {formatCurrency(currentProject.financialSummary.totalClientInvoice)}
+          </div>
+          <div className="hidden sm:block mono text-[11px] text-slate-600">
+            Pre-Tax Subtotal: {formatCurrency(currentProject.financialSummary.subtotalBeforeTax)} · Direct Cost: {formatCurrency(currentProject.financialSummary.totalDirectCosts)}
+          </div>
+          <div className="mono text-[11px] text-[var(--ink-muted)] flex items-center gap-3">
+            {sandboxMode ? (
+              <button
+                onClick={handleSignIn}
+                className="text-[var(--accent)] font-bold hover:underline cursor-pointer"
+              >
+                Sandbox Local · Sign in to Save to Cloud
+              </button>
+            ) : (
+              <span>
+                {syncState === 'saving' ? 'Saving to Cloud...' : syncState === 'saved' ? 'Cloud Synced' : `${brandName}`}
+              </span>
+            )}
+          </div>
+        </footer>
+      </div>
+
+      {/* Save Snapshot Modal */}
+      <SaveSnapshotModal
+        isOpen={showSaveSnapshotModal}
+        onClose={() => setShowSaveSnapshotModal(false)}
+        project={currentProject}
+        onSave={handleSaveSnapshot}
+      />
+
+      {/* AI Production Advisor Drawer */}
+      <AIAdvisorDrawer
+        isOpen={showAIAdvisor}
+        onClose={() => setShowAIAdvisor(false)}
+        project={currentProject}
+        initialQuery={advisorInitialQuery}
+        isAuthenticated={Boolean(currentUser)}
+        onSignIn={handleSignIn}
+        onAiConsumed={handleAiConsumed}
+      />
+
+      {/* Full Presentation Print Modal */}
+      {showPrintModal && (
+        <PrintProposalView
+          project={currentProject}
+          onClose={() => setShowPrintModal(false)}
+        />
+      )}
+    </div>
+  );
+}

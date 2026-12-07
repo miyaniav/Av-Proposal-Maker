@@ -1,0 +1,71 @@
+import { SaaSPlan, PlanId } from '../types/saas';
+
+export const SAAS_PLANS: Record<PlanId, SaaSPlan> = {
+  starter: {
+    id: 'starter',
+    name: 'Solo Producer',
+    audience: 'For independent AV producers',
+    description: 'Essential budgeting, state tax engine, and proposal builder for freelance technical directors.',
+    monthlyPrice: 0,
+    annualPricePerMonth: 0,
+    maxProjects: 3,
+    maxSeats: 1,
+    aiGenerationsLimit: 10,
+    maxSnapshotsPerProject: 2,
+    features: [
+      'Up to 3 active event projects',
+      '1 producer seat included',
+      '10 AI proposal & advisor runs / month',
+      '50-state tax & venue commission engine',
+      '2 budget snapshot comparisons per project',
+      'Standard PDF & print proposal export',
+    ],
+  },
+  pro: {
+    id: 'pro',
+    name: 'Studio Pro',
+    audience: 'For scaling AV production houses',
+    description: 'Full multi-project inventory modeling, W-2 burden schedules, team collaboration, and white-label client portals.',
+    monthlyPrice: 149,
+    annualPricePerMonth: 119,
+    maxProjects: 50,
+    maxSeats: 10,
+    aiGenerationsLimit: 150,
+    maxSnapshotsPerProject: 100,
+    highlighted: true,
+    features: [
+      'Up to 50 concurrent event projects',
+      'Up to 10 team seats (Producers & Estimators)',
+      '150 AI Gemini Thinking proposals / month',
+      'White-label company branding & references',
+      'Client review links with margin privacy',
+      'Cross-project resource conflict detection',
+    ],
+  },
+  enterprise: {
+    id: 'enterprise',
+    name: 'Touring Fleet',
+    audience: 'For multi-city staging & touring firms',
+    description: 'High-volume estimating, role-based access governance, unlimited version history, and fleet dispatch intelligence.',
+    monthlyPrice: 399,
+    annualPricePerMonth: 329,
+    maxProjects: 1000,
+    maxSeats: 50,
+    aiGenerationsLimit: 1000,
+    maxSnapshotsPerProject: 1000,
+    features: [
+      'Up to 1,000 active event projects',
+      'Up to 50 team seats with full RBAC controls',
+      '1,000 AI proposals & fleet optimizations / month',
+      'Multi-warehouse fleet & trucking simulator',
+      'Unlimited snapshot iterations & audit trail',
+      'Client sign-off links & dedicated onboarding',
+    ],
+  },
+};
+
+export const SAAS_PLANS_LIST: SaaSPlan[] = [
+  SAAS_PLANS.starter,
+  SAAS_PLANS.pro,
+  SAAS_PLANS.enterprise,
+];
