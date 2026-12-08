@@ -8,6 +8,7 @@ export const SAAS_PLANS: Record<PlanId, SaaSPlan> = {
     description: 'Essential budgeting, state tax engine, and proposal builder for freelance technical directors.',
     monthlyPrice: 10,
     annualPricePerMonth: 8,
+    annualAvailable: false,
     maxProjects: 3,
     maxSeats: 1,
     aiGenerationsLimit: 10,
