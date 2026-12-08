@@ -121,21 +121,21 @@ const SERVER_PLANS: Record<ServerPlanId, ServerPlanSpec> = {
     name: 'Solo Producer',
     description: 'Essential budgeting, 50-state tax engine, and proposal builder (up to 3 projects, 1 seat).',
     monthlyCents: 1000,
-    annualCents: 9600,
+    annualCents: 0,
   },
   pro: {
     id: 'pro',
     name: 'Studio Pro',
     description: 'Multi-project inventory modeling, team RBAC, and white-label client portals (50 projects, 10 seats).',
     monthlyCents: 2000,
-    annualCents: 19200,
+    annualCents: 24000,
   },
   enterprise: {
     id: 'enterprise',
     name: 'Touring Fleet',
     description: 'High-volume estimating, RBAC governance, and fleet dispatch intelligence (1,000 projects, 50 seats).',
     monthlyCents: 3000,
-    annualCents: 28800,
+    annualCents: 36000,
   },
 };
 
@@ -283,9 +283,11 @@ function inferPlanAndCycleFromSubscription(
     }
 
     const amount = price.unit_amount;
-    if (amount === 1000 || amount === 9600) planId = 'starter';
-    else if (amount === 2000 || amount === 19200) planId = 'pro';
-    else if (amount === 3000 || amount === 28800) planId = 'enterprise';
+    if (amount === 1000 || amount === 2000 || amount === 3000) {
+      planId = amount === 1000 ? 'starter' : amount === 2000 ? 'pro' : 'enterprise';
+    } else if (amount === 24000 || amount === 36000) {
+      planId = amount === 24000 ? 'pro' : 'enterprise';
+    }
   }
 
   return { planId, billingCycle };
@@ -567,6 +569,11 @@ app.post(
 
       const spec = SERVER_PLANS[planId as ServerPlanId];
       const configuredPriceId = getConfiguredStripePriceId(planId, billingCycle);
+      if (!configuredPriceId) {
+        return res.status(503).json({
+          error: `Stripe Price ID is not configured for ${planId} (${billingCycle}). Add the matching STRIPE_PRICE_* value in Settings > Secrets before accepting subscriptions.`,
+        });
+      }
       const baseUrl = getSafeOrigin(req);
 
       // Verify existing customer ownership before attaching to Checkout
@@ -586,22 +593,10 @@ app.post(
         }
       }
 
-      const lineItem: Stripe.Checkout.SessionCreateParams.LineItem = configuredPriceId
-        ? { price: configuredPriceId, quantity: 1 }
-        : {
-            price_data: {
-              currency: 'usd',
-              unit_amount: billingCycle === 'annual' ? spec.annualCents : spec.monthlyCents,
-              recurring: {
-                interval: billingCycle === 'annual' ? 'year' : 'month',
-              },
-              product_data: {
-                name: `StageLedger Studio — ${spec.name}`,
-                description: spec.description,
-              },
-            },
-            quantity: 1,
-          };
+      const lineItem: Stripe.Checkout.SessionCreateParams.LineItem = {
+        price: configuredPriceId,
+        quantity: 1,
+      };
 
       const returnUrl = `${baseUrl}/?stripe_status=success&org_id=${encodeURIComponent(
         orgId
@@ -619,6 +614,7 @@ app.post(
           billingCycle,
         },
         subscription_data: {
+          trial_period_days: 14,
           metadata: {
             orgId,
             uid: req.user!.uid,
