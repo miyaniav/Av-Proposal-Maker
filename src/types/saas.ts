@@ -12,6 +12,7 @@ export interface SaaSPlan {
   description: string;
   monthlyPrice: number;
   annualPricePerMonth: number;
+  annualAvailable?: boolean;
   maxProjects: number;
   maxSeats: number;
   aiGenerationsLimit: number;
