@@ -567,7 +567,6 @@ app.post(
           ? 'elements'
           : 'hosted';
 
-      const spec = SERVER_PLANS[planId as ServerPlanId];
       const configuredPriceId = getConfiguredStripePriceId(planId, billingCycle);
       if (!configuredPriceId) {
         return res.status(503).json({
