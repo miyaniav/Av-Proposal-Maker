@@ -640,7 +640,7 @@ export const WorkspaceBillingTab: React.FC<WorkspaceBillingTabProps> = ({
                   billingCycle === 'annual' ? 'bg-white font-semibold shadow-sm' : 'text-slate-600'
                 }`}
               >
-                Annual (-20%)
+                Annual billing
               </button>
             </div>
           </div>
@@ -665,6 +665,7 @@ export const WorkspaceBillingTab: React.FC<WorkspaceBillingTabProps> = ({
               organization.billingCycle === billingCycle &&
               organization.subscriptionStatus === 'active' &&
               Boolean(organization.stripeSubscriptionId);
+            const annualUnavailable = billingCycle === 'annual' && plan.annualAvailable === false;
             const price = billingCycle === 'annual' ? plan.annualPricePerMonth : plan.monthlyPrice;
             const annualTotal = plan.annualPricePerMonth * 12;
             const isBusy = checkoutBusyPlanId === plan.id;
@@ -688,12 +689,12 @@ export const WorkspaceBillingTab: React.FC<WorkspaceBillingTabProps> = ({
                     )}
                   </div>
                   <div className="serif text-4xl font-semibold text-slate-950 tabular-nums">
-                    ${price}
-                    <span className="sans text-xs font-normal text-slate-600"> / mo</span>
+                    {annualUnavailable ? 'Not available' : `${price}`}
+                    {!annualUnavailable && <span className="sans text-xs font-normal text-slate-600"> / mo</span>}
                   </div>
                   {billingCycle === 'annual' && (
                     <p className="mono text-[10px] text-slate-500">
-                      Billed ${annualTotal} annually via Stripe
+                      {annualUnavailable ? 'Annual billing is not available for this tier.' : `Billed ${annualTotal} annually via Stripe`}
                     </p>
                   )}
                   <div className="space-y-1.5 pt-2 border-t border-[var(--ink-faint)] text-xs text-slate-700">
@@ -708,7 +709,7 @@ export const WorkspaceBillingTab: React.FC<WorkspaceBillingTabProps> = ({
 
                 <button
                   type="button"
-                  disabled={!canManage || isCurrentActive || isBusy}
+                  disabled={!canManage || isCurrentActive || isBusy || annualUnavailable}
                   onClick={() => handlePlanChange(plan.id)}
                   className={
                     isCurrentActive
@@ -716,7 +717,9 @@ export const WorkspaceBillingTab: React.FC<WorkspaceBillingTabProps> = ({
                       : 'accent-btn w-full justify-center'
                   }
                 >
-                  {isBusy
+                  {annualUnavailable
+                    ? 'Monthly billing only'
+                    : isBusy
                     ? 'Creating Checkout...'
                     : isCurrentActive
                     ? 'Active Subscription'
