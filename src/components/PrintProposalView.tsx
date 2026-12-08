@@ -77,10 +77,18 @@ export const PrintProposalView: React.FC<PrintProposalViewProps> = ({
           </div>
 
           <div className="text-left sm:text-right text-xs text-slate-600 space-y-1">
-            <div className="serif text-2xl font-semibold text-slate-950">{p.companyInfo.companyName}</div>
-            <div className="sans">{p.companyInfo.address}</div>
-            <div className="mono text-[11px] text-[var(--ink-muted)]">{p.companyInfo.contactEmail} • {p.companyInfo.contactPhone}</div>
-            <div className="mono text-[11px] text-[var(--accent)] font-bold">{p.companyInfo.website}</div>
+            <div className="serif text-2xl font-semibold text-slate-950">
+              {p.companyInfo.companyName || 'Production Provider'}
+            </div>
+            {p.companyInfo.address && <div className="sans">{p.companyInfo.address}</div>}
+            {(p.companyInfo.contactEmail || p.companyInfo.contactPhone) && (
+              <div className="mono text-[11px] text-[var(--ink-muted)]">
+                {[p.companyInfo.contactEmail, p.companyInfo.contactPhone].filter(Boolean).join(' • ')}
+              </div>
+            )}
+            {p.companyInfo.website && (
+              <div className="mono text-[11px] text-[var(--accent)] font-bold">{p.companyInfo.website}</div>
+            )}
             <div className="pt-2 mono text-[10px] text-slate-400">
               Proposal Ref: #{p.id.toUpperCase()} • {new Date().toLocaleDateString()}
             </div>
@@ -142,19 +150,21 @@ export const PrintProposalView: React.FC<PrintProposalViewProps> = ({
             {p.proposal.qualificationsAndReferences}
           </div>
 
-          <div className="p-4 bg-[var(--bg)] rounded border border-[var(--ink-faint)]">
-            <span className="mono text-[10px] font-bold text-[var(--ink-muted)] block mb-2">
-              INDUSTRY CERTIFICATIONS & SAFETY STANDARDS:
-            </span>
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs text-slate-700">
-              {p.companyInfo.certifications.map((c, i) => (
-                <div key={i} className="flex items-center gap-1.5">
-                  <CheckCircle className="w-3.5 h-3.5 text-[var(--accent)] shrink-0" />
-                  <span>{c}</span>
-                </div>
-              ))}
+          {p.companyInfo.certifications?.length > 0 && (
+            <div className="p-4 bg-[var(--bg)] rounded border border-[var(--ink-faint)]">
+              <span className="mono text-[10px] font-bold text-[var(--ink-muted)] block mb-2">
+                INDUSTRY CERTIFICATIONS & SAFETY STANDARDS:
+              </span>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs text-slate-700">
+                {p.companyInfo.certifications.map((c, i) => (
+                  <div key={i} className="flex items-center gap-1.5">
+                    <CheckCircle className="w-3.5 h-3.5 text-[var(--accent)] shrink-0" />
+                    <span>{c}</span>
+                  </div>
+                ))}
+              </div>
             </div>
-          </div>
+          )}
         </div>
 
         {/* SECTION 4: TECHNICAL PROPOSAL */}
@@ -224,7 +234,7 @@ export const PrintProposalView: React.FC<PrintProposalViewProps> = ({
                   <td className="py-3 px-4">
                     <div className="font-bold text-slate-900">Technical Production Crew & Engineering</div>
                     <div className="text-slate-500 text-[11px]">
-                      Technical Director, A1/A2 audio, V1/V2 video, L1 lighting designer, certified rigger & stagehands
+                      {p.labor.length} technical roles across audio, video, lighting, staging & direction
                     </div>
                   </td>
                   <td className="py-3 px-4 text-center mono">{p.showDays + p.loadInDays} Production Days</td>

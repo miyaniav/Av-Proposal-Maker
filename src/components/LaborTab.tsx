@@ -360,6 +360,24 @@ export const LaborTab: React.FC<LaborTabProps> = ({
               </tr>
             </thead>
             <tbody className="divide-y divide-[var(--ink-faint)] text-xs">
+              {items.length === 0 && (
+                <tr>
+                  <td colSpan={11} className="py-12 px-6 text-center">
+                    <p className="serif text-2xl text-slate-900 mb-1">No technical crew roles added yet</p>
+                    <p className="sans text-xs text-slate-500 mb-4">
+                      Add W-2 employees or 1099 contractors to calculate overtime, statutory burden, and labor margin.
+                    </p>
+                    <button
+                      type="button"
+                      onClick={() => handleAddLabor('1099')}
+                      className="accent-btn py-2 px-4 inline-flex"
+                    >
+                      <Plus className="w-3.5 h-3.5" />
+                      <span>Add First Crew Role</span>
+                    </button>
+                  </td>
+                </tr>
+              )}
               {items.map((item) => {
                 const crew = item.crewCount || 1;
                 const days = item.days || 1;

@@ -100,7 +100,7 @@
         },
         "subscriptionStatus": {
           "type": "string",
-          "enum": ["active", "trialing", "past_due"]
+          "enum": ["active", "trialing", "past_due", "canceled"]
         },
         "aiGenerationsUsed": {
           "type": "integer"
@@ -116,6 +116,22 @@
         },
         "companyInfo": {
           "type": "object"
+        },
+        "stripeCustomerId": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "stripeSubscriptionId": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "stripeCheckoutSessionId": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "currentPeriodEnd": {
+          "type": "string",
+          "maxLength": 40
         },
         "createdAt": {
           "type": "string",

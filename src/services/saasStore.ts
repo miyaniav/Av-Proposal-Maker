@@ -27,11 +27,13 @@ import {
   PlanId,
   SharedProposalDoc,
   SharedProposalLineItem,
+  StripeBillingMetadata,
+  SubscriptionStatus,
   UserMembership,
   UserProfile,
 } from '../types/saas';
 import { CompanyInfo, EventProject, ProjectSnapshot } from '../types/project';
-import { DEFAULT_COMPANY_INFO, createSampleMultiProjects } from '../data/presets';
+import { DEFAULT_COMPANY_INFO, createBlankProject } from '../data/presets';
 import { SAAS_PLANS } from '../data/plans';
 
 function safeId(raw: string): string {
@@ -163,13 +165,10 @@ export async function ensureUserAndWorkspaces(user: User): Promise<{
     console.warn('Pending invite lookup skipped or empty:', err);
   }
 
-  // If user has zero memberships, bootstrap their default Organization Workspace + sample portfolio (once)
+  // If user has zero memberships, bootstrap their clean Organization Workspace + 1 blank starter project
   if (memberships.length === 0) {
     const orgId = safeId(profile.activeOrgId || `org_${uid.slice(0, 24)}`);
-    const isInTheWind = email.toLowerCase() === 'chris@inthewindav.com';
-    const studioName = isInTheWind
-      ? 'In The Wind AV'
-      : clampStr(`${displayName} Production Studio`, 120);
+    const studioName = clampStr(`${displayName} Production Studio`, 120, 'My Production Studio');
 
     const companyInfo: CompanyInfo = {
       ...DEFAULT_COMPANY_INFO,
@@ -221,56 +220,23 @@ export async function ensureUserAndWorkspaces(user: User): Promise<{
       handleFirestoreError(err, OperationType.WRITE, `organizations/${orgId}`);
     }
 
-    // Seed the initial 3 sample projects once upon brand-new workspace creation
-    const samples = createSampleMultiProjects();
-    const projectBatch = writeBatch(db);
-    for (const sample of samples) {
-      const pid = safeId(sample.id);
-      const docPayload = sanitizeProjectForFirestore(
-        {
-          ...sample,
-          id: pid,
-          companyInfo,
-        },
-        orgId,
-        uid,
-        true
-      );
-      projectBatch.set(doc(db, 'organizations', orgId, 'projects', pid), docPayload);
-
-      // Seed snapshots into subcollection for the primary summit project
-      if (sample.versions && sample.versions.length > 0) {
-        for (const snap of sample.versions.slice(0, 2)) {
-          const sid = safeId(snap.id);
-          projectBatch.set(doc(db, 'organizations', orgId, 'projects', pid, 'snapshots', sid), {
-            id: sid,
-            orgId,
-            projectId: pid,
-            versionNumber: snap.versionNumber,
-            name: clampStr(snap.name, 200),
-            notes: clampStr(snap.notes || '', 1000),
-            createdBy: uid,
-            createdAt: serverTimestamp(),
-            equipment: snap.equipment.slice(0, 150),
-            labor: snap.labor.slice(0, 80),
-            travel: snap.travel,
-            commissions: snap.commissions,
-            taxes: snap.taxes,
-            proposal: snap.proposal,
-            financialSummary: snap.financialSummary,
-            showDays: Math.round(snap.showDays),
-            loadInDays: Math.round(snap.loadInDays),
-            attendeeCount: Math.round(snap.attendeeCount),
-            targetMargin: Number(snap.targetMargin),
-          });
-        }
-      }
-    }
+    const blankStarter = createBlankProject(companyInfo);
+    const pid = safeId(blankStarter.id);
+    const docPayload = sanitizeProjectForFirestore(
+      {
+        ...blankStarter,
+        id: pid,
+        companyInfo,
+      },
+      orgId,
+      uid,
+      true
+    );
 
     try {
-      await projectBatch.commit();
+      await setDoc(doc(db, 'organizations', orgId, 'projects', pid), docPayload);
     } catch (err) {
-      handleFirestoreError(err, OperationType.WRITE, `organizations/${orgId}/projects`);
+      handleFirestoreError(err, OperationType.WRITE, `organizations/${orgId}/projects/${pid}`);
     }
 
     memberships = [
@@ -502,17 +468,128 @@ export async function updateProjectInCloud(
   }
 }
 
-export async function deleteProjectInCloud(orgId: string, projectId: string): Promise<void> {
+export async function deleteProjectInCloud(
+  orgId: string,
+  projectId: string,
+  shareId?: string
+): Promise<void> {
   const cleanOrgId = safeId(orgId);
   const cleanProjectId = safeId(projectId);
   try {
-    await deleteDoc(doc(db, 'organizations', cleanOrgId, 'projects', cleanProjectId));
+    const snapRes = await getDocs(
+      query(
+        collection(db, 'organizations', cleanOrgId, 'projects', cleanProjectId, 'snapshots'),
+        limit(100)
+      )
+    );
+
+    const batch = writeBatch(db);
+    for (const sDoc of snapRes.docs) {
+      batch.delete(sDoc.ref);
+    }
+    batch.delete(doc(db, 'organizations', cleanOrgId, 'projects', cleanProjectId));
+    await batch.commit();
+
+    if (shareId && shareId.length >= 16) {
+      const cleanShareId = safeId(shareId);
+      const sharedSnap = await getDoc(doc(db, 'sharedProposals', cleanShareId));
+      if (sharedSnap.exists()) {
+        await deleteDoc(doc(db, 'sharedProposals', cleanShareId));
+      }
+    }
   } catch (err) {
     handleFirestoreError(
       err,
       OperationType.DELETE,
       `organizations/${cleanOrgId}/projects/${cleanProjectId}`
     );
+  }
+}
+
+export async function clearOrganizationWorkspaceData(
+  orgId: string,
+  uid: string
+): Promise<{
+  orgName: string;
+  companyInfo: CompanyInfo;
+  starterProject: EventProject;
+}> {
+  const cleanOrgId = safeId(orgId);
+  const cleanUid = safeId(uid);
+  const resetName = 'My Production Studio';
+  const resetCompanyInfo: CompanyInfo = { ...DEFAULT_COMPANY_INFO };
+
+  try {
+    const projSnap = await getDocs(
+      query(collection(db, 'organizations', cleanOrgId, 'projects'), limit(100))
+    );
+
+    const refsToDelete: Array<{ ref: any; shareId?: string }> = [];
+    for (const pDoc of projSnap.docs) {
+      const pData = pDoc.data() as any;
+      const pid = safeId(pDoc.id);
+      const snapsRes = await getDocs(
+        query(collection(db, 'organizations', cleanOrgId, 'projects', pid, 'snapshots'), limit(100))
+      );
+      for (const sDoc of snapsRes.docs) {
+        refsToDelete.push({ ref: sDoc.ref });
+      }
+      refsToDelete.push({
+        ref: pDoc.ref,
+        shareId: typeof pData.shareId === 'string' ? pData.shareId : undefined,
+      });
+    }
+
+    // Delete in batches of <= 400
+    for (let i = 0; i < refsToDelete.length; i += 400) {
+      const chunk = refsToDelete.slice(i, i + 400);
+      const batch = writeBatch(db);
+      for (const item of chunk) {
+        batch.delete(item.ref);
+      }
+      await batch.commit();
+    }
+
+    // Delete any linked sharedProposals
+    for (const item of refsToDelete) {
+      if (item.shareId && item.shareId.length >= 16) {
+        const cleanShareId = safeId(item.shareId);
+        const sp = await getDoc(doc(db, 'sharedProposals', cleanShareId));
+        if (sp.exists()) {
+          await deleteDoc(doc(db, 'sharedProposals', cleanShareId));
+        }
+      }
+    }
+
+    // Reset organization branding to neutral clean slate
+    const orgBatch = writeBatch(db);
+    orgBatch.update(doc(db, 'organizations', cleanOrgId), {
+      name: resetName,
+      companyInfo: resetCompanyInfo,
+      updatedAt: serverTimestamp(),
+    });
+    orgBatch.update(doc(db, 'users', cleanUid, 'memberships', cleanOrgId), {
+      orgName: resetName,
+    });
+    await orgBatch.commit();
+
+    // Create one fresh blank starter project
+    const starterProject = createBlankProject(resetCompanyInfo);
+    starterProject.orgId = cleanOrgId;
+    starterProject.ownerId = cleanUid;
+    const starterPayload = sanitizeProjectForFirestore(starterProject, cleanOrgId, cleanUid, true);
+    await setDoc(
+      doc(db, 'organizations', cleanOrgId, 'projects', safeId(starterProject.id)),
+      starterPayload
+    );
+
+    return {
+      orgName: resetName,
+      companyInfo: resetCompanyInfo,
+      starterProject,
+    };
+  } catch (err) {
+    handleFirestoreError(err, OperationType.DELETE, `organizations/${cleanOrgId}/projects`);
   }
 }
 
@@ -585,20 +662,38 @@ export async function deleteSnapshotInCloud(
 export async function updateOrganizationPlan(
   orgId: string,
   planId: PlanId,
-  billingCycle: BillingCycle
+  billingCycle: BillingCycle,
+  billingMeta?: StripeBillingMetadata
 ): Promise<void> {
   const cleanOrgId = safeId(orgId);
   const plan = SAAS_PLANS[planId];
+  const subscriptionStatus: SubscriptionStatus = billingMeta?.subscriptionStatus || 'active';
+
+  const updatePayload: Record<string, any> = {
+    planId,
+    billingCycle,
+    subscriptionStatus,
+    aiGenerationsLimit: plan.aiGenerationsLimit,
+    maxProjects: plan.maxProjects,
+    maxSeats: plan.maxSeats,
+    updatedAt: serverTimestamp(),
+  };
+
+  if (billingMeta?.stripeCustomerId) {
+    updatePayload.stripeCustomerId = clampStr(billingMeta.stripeCustomerId, 128);
+  }
+  if (billingMeta?.stripeSubscriptionId) {
+    updatePayload.stripeSubscriptionId = clampStr(billingMeta.stripeSubscriptionId, 128);
+  }
+  if (billingMeta?.stripeCheckoutSessionId) {
+    updatePayload.stripeCheckoutSessionId = clampStr(billingMeta.stripeCheckoutSessionId, 128);
+  }
+  if (billingMeta?.currentPeriodEnd) {
+    updatePayload.currentPeriodEnd = clampStr(billingMeta.currentPeriodEnd, 40);
+  }
+
   try {
-    await updateDoc(doc(db, 'organizations', cleanOrgId), {
-      planId,
-      billingCycle,
-      subscriptionStatus: 'active',
-      aiGenerationsLimit: plan.aiGenerationsLimit,
-      maxProjects: plan.maxProjects,
-      maxSeats: plan.maxSeats,
-      updatedAt: serverTimestamp(),
-    });
+    await updateDoc(doc(db, 'organizations', cleanOrgId), updatePayload);
   } catch (err) {
     handleFirestoreError(err, OperationType.UPDATE, `organizations/${cleanOrgId}`);
   }

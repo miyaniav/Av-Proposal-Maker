@@ -50,9 +50,19 @@ export const ResourceCalendarTab: React.FC<ResourceCalendarTabProps> = ({
   onSelectProject,
   onOpenAdvisor,
 }) => {
-  // Calendar view year and month (Default to November 2026 matching our event dates)
-  const [currentYear, setCurrentYear] = useState<number>(2026);
-  const [currentMonth, setCurrentMonth] = useState<number>(10); // 0-indexed, 10 = November
+  // Default calendar view to the active project's start month or current month
+  const initialDate = (() => {
+    const active = projects.find((p) => p.id === activeProjectId) || projects.find((p) => p.startDate);
+    if (active?.startDate) {
+      const [y, m] = active.startDate.split('-').map(Number);
+      if (y && m) return { year: y, month: m - 1 };
+    }
+    const now = new Date();
+    return { year: now.getFullYear(), month: now.getMonth() };
+  })();
+
+  const [currentYear, setCurrentYear] = useState<number>(initialDate.year);
+  const [currentMonth, setCurrentMonth] = useState<number>(initialDate.month);
 
   // Filters
   const [resourceFilter, setResourceFilter] = useState<'all' | 'personnel' | 'equipment'>('all');
@@ -89,8 +99,18 @@ export const ResourceCalendarTab: React.FC<ResourceCalendarTabProps> = ({
   };
 
   const handleJumpToEvents = () => {
-    setCurrentYear(2026);
-    setCurrentMonth(10); // November 2026
+    const target = projects.find((p) => p.id === activeProjectId && p.startDate) || projects.find((p) => p.startDate);
+    if (target?.startDate) {
+      const [y, m] = target.startDate.split('-').map(Number);
+      if (y && m) {
+        setCurrentYear(y);
+        setCurrentMonth(m - 1);
+        return;
+      }
+    }
+    const now = new Date();
+    setCurrentYear(now.getFullYear());
+    setCurrentMonth(now.getMonth());
   };
 
   // Compile all assignments from all projects
@@ -257,14 +277,18 @@ export const ResourceCalendarTab: React.FC<ResourceCalendarTabProps> = ({
     };
   };
 
-  // Color generator for projects
+  // Dynamic color generator for projects
   const getProjectColor = (projId: string) => {
-    const colors: Record<string, { bg: string; border: string; text: string }> = {
-      'proj-summit-2026': { bg: 'bg-indigo-600', border: 'border-indigo-700', text: 'text-white' },
-      'proj-gala-2026': { bg: 'bg-amber-600', border: 'border-amber-700', text: 'text-white' },
-      'proj-summit-west-2026': { bg: 'bg-emerald-600', border: 'border-emerald-700', text: 'text-white' },
-    };
-    return colors[projId] || { bg: 'bg-slate-700', border: 'border-slate-800', text: 'text-white' };
+    const palette = [
+      { bg: 'bg-indigo-600', border: 'border-indigo-700', text: 'text-white' },
+      { bg: 'bg-amber-600', border: 'border-amber-700', text: 'text-white' },
+      { bg: 'bg-emerald-600', border: 'border-emerald-700', text: 'text-white' },
+      { bg: 'bg-blue-600', border: 'border-blue-700', text: 'text-white' },
+      { bg: 'bg-rose-600', border: 'border-rose-700', text: 'text-white' },
+      { bg: 'bg-slate-700', border: 'border-slate-800', text: 'text-white' },
+    ];
+    const idx = Math.max(0, projects.findIndex((p) => p.id === projId));
+    return palette[idx % palette.length];
   };
 
   const handleAskScheduleAdvisor = () => {
@@ -276,9 +300,9 @@ export const ResourceCalendarTab: React.FC<ResourceCalendarTabProps> = ({
       )
       .join('\n');
 
-    const prompt = `Review our master cross-project resource schedule for November 2026.
+    const prompt = `Review our master cross-project resource schedule for ${monthName}.
 We currently have ${projects.length} events:
-${projects.map((p) => `* ${p.name} in ${p.city}, ${p.state} from ${p.startDate} to ${p.endDate} (${p.attendeeCount} pax)`).join('\n')}
+${projects.map((p) => `* ${p.name} in ${p.city || 'TBD'}, ${p.state} from ${p.startDate} to ${p.endDate} (${p.attendeeCount} pax)`).join('\n')}
 
 Identified Scheduling Conflicts & Over-Allocations:
 ${conflictDetails || 'No direct conflicts detected, but assess fleet capacity and technician turnaround times.'}
@@ -292,13 +316,16 @@ Please recommend an optimal dispatch strategy:
   };
 
   // Generate days array for table header
+  const today = new Date();
   const daysArray = Array.from({ length: daysInMonth }, (_, i) => {
     const dayNum = i + 1;
     const dateObj = new Date(currentYear, currentMonth, dayNum);
     const dayOfWeek = dateObj.toLocaleDateString('en-US', { weekday: 'narrow' });
     const isWeekend = dateObj.getDay() === 0 || dateObj.getDay() === 6;
     const isCurrentDate =
-      currentYear === 2026 && currentMonth === 10 && dayNum === 8; // Nov 8 2026 (current time)
+      currentYear === today.getFullYear() &&
+      currentMonth === today.getMonth() &&
+      dayNum === today.getDate();
 
     return { dayNum, dayOfWeek, isWeekend, isCurrentDate };
   });
@@ -737,6 +764,14 @@ Please recommend an optimal dispatch strategy:
                     );
                   })}
                 </div>
+              </div>
+            )}
+            {filteredPersonnel.length === 0 && filteredEquipment.length === 0 && (
+              <div className="p-10 text-center space-y-2">
+                <p className="serif text-2xl text-slate-900">No Scheduled Resources Yet</p>
+                <p className="sans text-xs text-slate-500 max-w-md mx-auto">
+                  Add equipment line items in Inventory or technical crew in Personnel to visualize allocations and detect date conflicts across projects.
+                </p>
               </div>
             )}
           </div>

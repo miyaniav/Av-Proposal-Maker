@@ -27,16 +27,19 @@ import {
   OrganizationMember,
   OrgRole,
   PlanId,
+  StripeBillingMetadata,
   UserMembership,
 } from './types/saas';
-import { createDefaultProject, createSampleMultiProjects } from './data/presets';
+import { createBlankProject } from './data/presets';
 import { SAAS_PLANS } from './data/plans';
 import { calculateProjectFinancials, formatCurrency, formatPercent } from './utils/calculator';
 import { auth, googleProvider } from './lib/firebase';
 import {
   acceptOrgInvite,
+  clearOrganizationWorkspaceData,
   createNewOrganization,
   createProjectInCloud,
+  deleteProjectInCloud,
   ensureUserAndWorkspaces,
   incrementOrganizationAiUsage,
   inviteOrgMember,
@@ -78,7 +81,8 @@ type ActiveTab =
   | 'calendar'
   | 'workspace';
 
-const LOCAL_STORAGE_KEY = 'in_the_wind_av_projects_v1';
+const LOCAL_STORAGE_KEY = 'av_studio_projects_v1';
+const LEGACY_LOCAL_STORAGE_KEY = 'in_the_wind_av_projects_v1';
 
 export default function App() {
   // Check URL for shared client proposal portal (?proposal=...)
@@ -109,6 +113,7 @@ export default function App() {
   // Projects State (Cloud when authenticated, LocalStorage in sandbox)
   const [projects, setProjects] = useState<EventProject[]>(() => {
     try {
+      localStorage.removeItem(LEGACY_LOCAL_STORAGE_KEY);
       const saved = localStorage.getItem(LOCAL_STORAGE_KEY);
       if (saved) {
         const parsed = JSON.parse(saved);
@@ -119,11 +124,11 @@ export default function App() {
     } catch (e) {
       console.warn('Failed to load projects from localStorage:', e);
     }
-    return createSampleMultiProjects();
+    return [createBlankProject()];
   });
 
   const [activeProjectId, setActiveProjectId] = useState<string>(() => {
-    return projects[0]?.id || 'proj-summit-2026';
+    return projects[0]?.id || '';
   });
 
   const [activeTab, setActiveTab] = useState<ActiveTab>('overview');
@@ -134,6 +139,26 @@ export default function App() {
   const [mobileSidebarOpen, setMobileSidebarOpen] = useState<boolean>(false);
   const [bannerMessage, setBannerMessage] = useState<string | null>(null);
   const [syncState, setSyncState] = useState<'idle' | 'saving' | 'saved'>('idle');
+  const [pendingStripeReturn, setPendingStripeReturn] = useState<{
+    status: 'success' | 'cancel' | 'portal_return';
+    sessionId: string | null;
+    orgId: string | null;
+  } | null>(() => {
+    try {
+      const params = new URLSearchParams(window.location.search);
+      const status = params.get('stripe_status');
+      if (status === 'success' || status === 'cancel' || status === 'portal_return') {
+        return {
+          status,
+          sessionId: params.get('session_id'),
+          orgId: params.get('org_id'),
+        };
+      }
+    } catch {
+      // Ignore query parse failures
+    }
+    return null;
+  });
 
   const saveTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
@@ -181,9 +206,8 @@ export default function App() {
             setProjects(ws.projects);
             setActiveProjectId(ws.projects[0].id);
           } else {
-            const starterProj = createDefaultProject();
-            starterProj.id = `proj_${Date.now()}`;
-            starterProj.companyInfo = ws.organization.companyInfo;
+            const starterProj = createBlankProject(ws.organization.companyInfo);
+            starterProj.orgId = ws.organization.id;
             await createProjectInCloud(ws.organization.id, starterProj, uid);
             if (!active) return;
             setProjects([starterProj]);
@@ -224,8 +248,101 @@ export default function App() {
     };
   }, []);
 
+  // Process Stripe Checkout / Billing Portal redirect parameters once authenticated workspace loads
+  useEffect(() => {
+    if (!authReady || !currentUser || !organization || !pendingStripeReturn) return;
+    const ret = pendingStripeReturn;
+    setPendingStripeReturn(null);
+    setActiveTab('workspace');
+
+    try {
+      const cleanUrl = new URL(window.location.href);
+      cleanUrl.searchParams.delete('stripe_status');
+      cleanUrl.searchParams.delete('session_id');
+      cleanUrl.searchParams.delete('org_id');
+      window.history.replaceState({}, '', cleanUrl.toString());
+    } catch {
+      // Ignore URL cleanup errors
+    }
+
+    const runReturnSync = async () => {
+      const targetOrgId = ret.orgId || organization.id;
+      if (ret.status === 'cancel') {
+        setBannerMessage('Stripe Checkout was canceled. Your workspace subscription remains unchanged.');
+        return;
+      }
+
+      if (ret.status === 'success' && ret.sessionId) {
+        try {
+          const idToken = await currentUser.getIdToken();
+          const res = await fetch('/api/stripe/verify-session', {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              Authorization: `Bearer ${idToken}`,
+            },
+            body: JSON.stringify({
+              sessionId: ret.sessionId,
+              orgId: targetOrgId,
+            }),
+          });
+          const data = await res.json().catch(() => ({}));
+          if (!res.ok) {
+            throw new Error(data.error || 'Could not verify completed Stripe Checkout session.');
+          }
+          await handleUpdatePlan(data.planId, data.billingCycle, {
+            subscriptionStatus: data.subscriptionStatus,
+            stripeCustomerId: data.stripeCustomerId,
+            stripeSubscriptionId: data.stripeSubscriptionId,
+            stripeCheckoutSessionId: data.stripeCheckoutSessionId,
+            currentPeriodEnd: data.currentPeriodEnd,
+          });
+          setBannerMessage(
+            `Subscription activated: ${SAAS_PLANS[data.planId as PlanId]?.name || data.planId} (${data.billingCycle}).`
+          );
+        } catch (err: any) {
+          setBannerMessage(err.message || 'Unable to confirm Stripe payment.');
+        }
+        return;
+      }
+
+      if (ret.status === 'portal_return' && organization.stripeSubscriptionId) {
+        try {
+          const idToken = await currentUser.getIdToken();
+          const res = await fetch('/api/stripe/sync-subscription', {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              Authorization: `Bearer ${idToken}`,
+            },
+            body: JSON.stringify({
+              orgId: targetOrgId,
+              stripeSubscriptionId: organization.stripeSubscriptionId,
+            }),
+          });
+          const data = await res.json().catch(() => ({}));
+          if (res.ok) {
+            await handleUpdatePlan(data.planId, data.billingCycle, {
+              subscriptionStatus: data.subscriptionStatus,
+              stripeCustomerId: data.stripeCustomerId,
+              stripeSubscriptionId: data.stripeSubscriptionId,
+              currentPeriodEnd: data.currentPeriodEnd,
+            });
+            setBannerMessage(
+              `Billing updated: ${SAAS_PLANS[data.planId as PlanId]?.name || data.planId} (${data.subscriptionStatus}).`
+            );
+          }
+        } catch {
+          // Non-fatal on portal return
+        }
+      }
+    };
+
+    runReturnSync();
+  }, [authReady, currentUser, organization, pendingStripeReturn]);
+
   const currentProject =
-    projects.find((p) => p.id === activeProjectId) || projects[0] || createDefaultProject();
+    projects.find((p) => p.id === activeProjectId) || projects[0] || createBlankProject();
 
   const currentUserRole: OrgRole =
     members.find((m) => m.uid === uid)?.role ||
@@ -269,9 +386,8 @@ export default function App() {
         setProjects(ws.projects);
         setActiveProjectId(ws.projects[0].id);
       } else {
-        const fresh = createDefaultProject();
-        fresh.id = `proj_${Date.now()}`;
-        fresh.companyInfo = ws.organization.companyInfo;
+        const fresh = createBlankProject(ws.organization.companyInfo);
+        fresh.orgId = ws.organization.id;
         await createProjectInCloud(ws.organization.id, fresh, currentUser.uid);
         setProjects([fresh]);
         setActiveProjectId(fresh.id);
@@ -348,16 +464,8 @@ export default function App() {
       return;
     }
 
-    const newProject = createDefaultProject();
-    newProject.id = `proj_${Date.now()}`;
-    newProject.name = 'New Live Event Production Proposal';
-    newProject.clientName = 'Corporate Event Client';
-    newProject.clientCompany = 'Apex Global Technologies';
-    newProject.venueName = 'Grand Convention Ballroom';
-    newProject.versions = [];
-    newProject.updatedAt = new Date().toISOString();
+    const newProject = createBlankProject(organization?.companyInfo);
     if (organization) {
-      newProject.companyInfo = organization.companyInfo;
       newProject.orgId = organization.id;
     }
 
@@ -373,6 +481,87 @@ export default function App() {
     setProjects((prev) => [newProject, ...prev]);
     setActiveProjectId(newProject.id);
     setActiveTab('overview');
+  };
+
+  const handleDeleteProject = async (projectId: string) => {
+    if (isReadOnlyRole) {
+      setBannerMessage('Viewer role cannot delete projects.');
+      return;
+    }
+
+    const target = projects.find((p) => p.id === projectId);
+    if (!target) return;
+
+    if (saveTimeoutRef.current) {
+      clearTimeout(saveTimeoutRef.current);
+      saveTimeoutRef.current = null;
+    }
+
+    if (currentUser && organization) {
+      try {
+        await deleteProjectInCloud(organization.id, projectId, target.shareId);
+      } catch (err: any) {
+        setBannerMessage(err.message || 'Could not delete project from cloud.');
+        return;
+      }
+    }
+
+    const remaining = projects.filter((p) => p.id !== projectId);
+    if (remaining.length > 0) {
+      setProjects(remaining);
+      setActiveProjectId(remaining[0].id);
+    } else {
+      const freshBlank = createBlankProject(organization?.companyInfo);
+      if (organization) {
+        freshBlank.orgId = organization.id;
+      }
+      if (currentUser && organization) {
+        try {
+          await createProjectInCloud(organization.id, freshBlank, currentUser.uid);
+        } catch (err: any) {
+          setBannerMessage(err.message || 'Could not initialize blank project in cloud.');
+        }
+      }
+      setProjects([freshBlank]);
+      setActiveProjectId(freshBlank.id);
+    }
+    setBannerMessage(`Removed "${target.name || 'Untitled Project'}".`);
+  };
+
+  const handleClearWorkspaceData = async () => {
+    if (saveTimeoutRef.current) {
+      clearTimeout(saveTimeoutRef.current);
+      saveTimeoutRef.current = null;
+    }
+
+    try {
+      localStorage.removeItem(LOCAL_STORAGE_KEY);
+      localStorage.removeItem(LEGACY_LOCAL_STORAGE_KEY);
+    } catch {
+      // Ignore storage failures
+    }
+
+    if (currentUser && organization) {
+      if (currentUserRole !== 'owner') {
+        setBannerMessage('Only workspace owners can reset organization data.');
+        return;
+      }
+      const res = await clearOrganizationWorkspaceData(organization.id, currentUser.uid);
+      setOrganization((prev) =>
+        prev ? { ...prev, name: res.orgName, companyInfo: res.companyInfo } : prev
+      );
+      setMemberships((prev) =>
+        prev.map((m) => (m.orgId === organization.id ? { ...m, orgName: res.orgName } : m))
+      );
+      setProjects([res.starterProject]);
+      setActiveProjectId(res.starterProject.id);
+      setBannerMessage('All cloud projects, snapshots, shared portals, and branding have been reset.');
+    } else {
+      const fresh = createBlankProject();
+      setProjects([fresh]);
+      setActiveProjectId(fresh.id);
+      setBannerMessage('Sandbox workspace and browser storage have been cleared.');
+    }
   };
 
   const handleSaveSnapshot = async (name: string, notes: string) => {
@@ -529,10 +718,14 @@ export default function App() {
     e.target.value = '';
   };
 
-  // SaaS Plan & Workspace mutation handlers
-  const handleUpdatePlan = async (planId: PlanId, cycle: BillingCycle) => {
+  // SaaS Plan & Stripe Subscription handlers
+  const handleUpdatePlan = async (
+    planId: PlanId,
+    cycle: BillingCycle,
+    billingMeta?: StripeBillingMetadata
+  ) => {
     if (!organization) return;
-    await updateOrganizationPlan(organization.id, planId, cycle);
+    await updateOrganizationPlan(organization.id, planId, cycle, billingMeta);
     const plan = SAAS_PLANS[planId];
     setOrganization((prev) =>
       prev
@@ -540,13 +733,138 @@ export default function App() {
             ...prev,
             planId,
             billingCycle: cycle,
-            subscriptionStatus: 'active',
+            subscriptionStatus: billingMeta?.subscriptionStatus || 'active',
             aiGenerationsLimit: plan.aiGenerationsLimit,
             maxProjects: plan.maxProjects,
             maxSeats: plan.maxSeats,
+            stripeCustomerId: billingMeta?.stripeCustomerId ?? prev.stripeCustomerId,
+            stripeSubscriptionId: billingMeta?.stripeSubscriptionId ?? prev.stripeSubscriptionId,
+            stripeCheckoutSessionId:
+              billingMeta?.stripeCheckoutSessionId ?? prev.stripeCheckoutSessionId,
+            currentPeriodEnd: billingMeta?.currentPeriodEnd ?? prev.currentPeriodEnd,
           }
         : prev
     );
+  };
+
+  const handleStartStripeCheckout = async (
+    planId: PlanId,
+    cycle: BillingCycle,
+    uiMode: 'elements' | 'hosted' = 'elements'
+  ): Promise<{
+    sessionId: string;
+    uiMode: 'elements' | 'hosted';
+    clientSecret?: string;
+    url?: string;
+  }> => {
+    if (!currentUser || !organization) {
+      throw new Error('Sign in with your Google workspace account before starting checkout.');
+    }
+    const idToken = await currentUser.getIdToken();
+    const res = await fetch('/api/stripe/create-checkout-session', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${idToken}`,
+      },
+      body: JSON.stringify({
+        orgId: organization.id,
+        planId,
+        billingCycle: cycle,
+        customerId: organization.stripeCustomerId,
+        uiMode,
+      }),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok || !data.sessionId || (!data.clientSecret && !data.url)) {
+      throw new Error(data.error || 'Could not start Stripe Checkout session.');
+    }
+    return {
+      sessionId: data.sessionId,
+      uiMode: data.uiMode === 'elements' && data.clientSecret ? 'elements' : 'hosted',
+      clientSecret: data.clientSecret,
+      url: data.url,
+    };
+  };
+
+  const handleVerifyStripeSession = async (sessionId: string): Promise<void> => {
+    if (!currentUser || !organization) {
+      throw new Error('Sign in to verify your Stripe Checkout session.');
+    }
+    const idToken = await currentUser.getIdToken();
+    const res = await fetch('/api/stripe/verify-session', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${idToken}`,
+      },
+      body: JSON.stringify({
+        sessionId,
+        orgId: organization.id,
+      }),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      throw new Error(data.error || 'Unable to verify Stripe Checkout session.');
+    }
+    await handleUpdatePlan(data.planId, data.billingCycle, {
+      subscriptionStatus: data.subscriptionStatus,
+      stripeCustomerId: data.stripeCustomerId,
+      stripeSubscriptionId: data.stripeSubscriptionId,
+      stripeCheckoutSessionId: data.stripeCheckoutSessionId,
+      currentPeriodEnd: data.currentPeriodEnd,
+    });
+  };
+
+  const handleSyncStripeSubscription = async (): Promise<void> => {
+    if (!currentUser || !organization) {
+      throw new Error('Sign in to sync your Stripe subscription.');
+    }
+    const idToken = await currentUser.getIdToken();
+    const res = await fetch('/api/stripe/sync-subscription', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${idToken}`,
+      },
+      body: JSON.stringify({
+        orgId: organization.id,
+        stripeSubscriptionId: organization.stripeSubscriptionId,
+      }),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      throw new Error(data.error || 'Could not sync subscription status from Stripe.');
+    }
+    await handleUpdatePlan(data.planId, data.billingCycle, {
+      subscriptionStatus: data.subscriptionStatus,
+      stripeCustomerId: data.stripeCustomerId,
+      stripeSubscriptionId: data.stripeSubscriptionId,
+      currentPeriodEnd: data.currentPeriodEnd,
+    });
+  };
+
+  const handleCreateStripePortal = async (): Promise<{ url: string }> => {
+    if (!currentUser || !organization || !organization.stripeCustomerId) {
+      throw new Error('Complete a Stripe subscription checkout before opening the billing portal.');
+    }
+    const idToken = await currentUser.getIdToken();
+    const res = await fetch('/api/stripe/create-portal-session', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${idToken}`,
+      },
+      body: JSON.stringify({
+        orgId: organization.id,
+        stripeCustomerId: organization.stripeCustomerId,
+      }),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok || !data.url) {
+      throw new Error(data.error || 'Could not create Stripe Billing Portal session.');
+    }
+    return { url: data.url };
   };
 
   const handleUpdateBranding = async (orgName: string, companyInfo: CompanyInfo) => {
@@ -642,7 +960,7 @@ export default function App() {
     );
   }
 
-  const brandName = organization?.name || currentProject.companyInfo?.companyName || 'IN THE WIND';
+  const brandName = organization?.name || currentProject.companyInfo?.companyName || 'STAGELEDGER';
 
   const navLinks: Array<{ id: ActiveTab; num: string; label: string; icon: any; count?: number }> = [
     { id: 'overview', num: '01.', label: 'Setup', icon: Calculator },
@@ -801,6 +1119,7 @@ export default function App() {
           activeProjectId={activeProjectId}
           onSelectProject={(id) => setActiveProjectId(id)}
           onNewProject={handleCreateNewProject}
+          onDeleteProject={!isReadOnlyRole ? () => handleDeleteProject(currentProject.id) : undefined}
           onOpenAIAdvisor={() => {
             setAdvisorInitialQuery('');
             setShowAIAdvisor(true);
@@ -915,13 +1234,17 @@ export default function App() {
               onSignIn={handleSignIn}
               onSwitchOrg={handleSwitchOrg}
               onCreateOrg={handleCreateOrg}
-              onUpdatePlan={handleUpdatePlan}
+              onStartStripeCheckout={handleStartStripeCheckout}
+              onVerifyStripeSession={handleVerifyStripeSession}
+              onSyncStripeSubscription={handleSyncStripeSubscription}
+              onCreateStripePortal={handleCreateStripePortal}
               onUpdateBranding={handleUpdateBranding}
               onInviteMember={handleInviteMember}
               onRevokeInvite={handleRevokeInvite}
               onAcceptInvite={handleAcceptInvite}
               onUpdateMemberRole={handleUpdateMemberRole}
               onRemoveMember={handleRemoveMember}
+              onClearWorkspaceData={handleClearWorkspaceData}
             />
           )}
         </main>

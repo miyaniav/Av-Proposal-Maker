@@ -2,7 +2,7 @@ import { CompanyInfo, ProposalSections } from './project';
 
 export type PlanId = 'starter' | 'pro' | 'enterprise';
 export type BillingCycle = 'monthly' | 'annual';
-export type SubscriptionStatus = 'active' | 'trialing' | 'past_due';
+export type SubscriptionStatus = 'active' | 'trialing' | 'past_due' | 'canceled';
 export type OrgRole = 'owner' | 'producer' | 'estimator' | 'viewer';
 
 export interface SaaSPlan {
@@ -37,6 +37,14 @@ export interface UserMembership {
   joinedAt?: any;
 }
 
+export interface StripeBillingMetadata {
+  subscriptionStatus?: SubscriptionStatus;
+  stripeCustomerId?: string;
+  stripeSubscriptionId?: string;
+  stripeCheckoutSessionId?: string;
+  currentPeriodEnd?: string;
+}
+
 export interface Organization {
   id: string;
   name: string;
@@ -49,6 +57,10 @@ export interface Organization {
   maxProjects: number;
   maxSeats: number;
   companyInfo: CompanyInfo;
+  stripeCustomerId?: string;
+  stripeSubscriptionId?: string;
+  stripeCheckoutSessionId?: string;
+  currentPeriodEnd?: string;
   createdAt?: any;
   updatedAt?: any;
 }

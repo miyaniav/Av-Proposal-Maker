@@ -3,6 +3,7 @@ import path from 'path';
 import fs from 'fs';
 import { fileURLToPath } from 'url';
 import dotenv from 'dotenv';
+import Stripe from 'stripe';
 import { GoogleGenAI, ThinkingLevel } from '@google/genai';
 import { initializeApp as initializeAdminApp, getApps as getAdminApps, getApp as getAdminApp } from 'firebase-admin/app';
 import { getAuth as getAdminAuth } from 'firebase-admin/auth';
@@ -83,15 +84,349 @@ async function requireFirebaseAuth(
   }
 }
 
+function resolveServerPort(): number {
+  const portArgIdx = process.argv.indexOf('--port');
+  if (portArgIdx !== -1 && process.argv[portArgIdx + 1]) {
+    const argPort = parseInt(process.argv[portArgIdx + 1], 10);
+    if (Number.isFinite(argPort) && argPort > 0) return argPort;
+  }
+  const envPort = parseInt(process.env.PORT || '', 10);
+  const nginxPort = parseInt(process.env.NGINX_PORT || '', 10);
+  if (Number.isFinite(envPort) && envPort > 0 && envPort !== nginxPort) {
+    return envPort;
+  }
+  const defaultAppPort = parseInt(process.env.DEFAULT_APP_PORT || '3000', 10);
+  return Number.isFinite(defaultAppPort) && defaultAppPort > 0 ? defaultAppPort : 3000;
+}
+
 const app = express();
-const PORT = parseInt(process.env.PORT || '3000', 10);
+const PORT = resolveServerPort();
 const isProd = process.env.NODE_ENV === 'production';
+
+type ServerPlanId = 'starter' | 'pro' | 'enterprise';
+type ServerBillingCycle = 'monthly' | 'annual';
+type ServerSubscriptionStatus = 'active' | 'trialing' | 'past_due' | 'canceled';
+
+interface ServerPlanSpec {
+  id: ServerPlanId;
+  name: string;
+  description: string;
+  monthlyCents: number;
+  annualCents: number;
+}
+
+const SERVER_PLANS: Record<ServerPlanId, ServerPlanSpec> = {
+  starter: {
+    id: 'starter',
+    name: 'Solo Producer',
+    description: 'Essential budgeting, 50-state tax engine, and proposal builder (up to 3 projects, 1 seat).',
+    monthlyCents: 1000,
+    annualCents: 9600,
+  },
+  pro: {
+    id: 'pro',
+    name: 'Studio Pro',
+    description: 'Multi-project inventory modeling, team RBAC, and white-label client portals (50 projects, 10 seats).',
+    monthlyCents: 2000,
+    annualCents: 19200,
+  },
+  enterprise: {
+    id: 'enterprise',
+    name: 'Touring Fleet',
+    description: 'High-volume estimating, RBAC governance, and fleet dispatch intelligence (1,000 projects, 50 seats).',
+    monthlyCents: 3000,
+    annualCents: 28800,
+  },
+};
+
+const VALID_ORG_ID_REGEX = /^[a-zA-Z0-9_-]{1,128}$/;
+const VALID_STRIPE_ID_REGEX = /^[a-zA-Z0-9_]{3,128}$/;
+
+interface WebhookSubscriptionRecord {
+  orgId: string;
+  planId: ServerPlanId;
+  billingCycle: ServerBillingCycle;
+  subscriptionStatus: ServerSubscriptionStatus;
+  stripeCustomerId: string;
+  stripeSubscriptionId: string;
+  currentPeriodEnd?: string;
+  updatedAt: string;
+  lastEventType: string;
+}
+
+const webhookSubscriptionsByOrg = new Map<string, WebhookSubscriptionRecord>();
+const webhookSubscriptionsBySubId = new Map<string, WebhookSubscriptionRecord>();
+
+function getStripeClient(): Stripe | null {
+  const secretKey = process.env.STRIPE_SECRET_KEY?.trim();
+  if (!secretKey) {
+    return null;
+  }
+  return new Stripe(secretKey);
+}
+
+function getConfiguredStripePriceId(
+  planId: ServerPlanId,
+  billingCycle: ServerBillingCycle
+): string | null {
+  const map: Record<ServerPlanId, Record<ServerBillingCycle, string | undefined>> = {
+    starter: {
+      monthly: process.env.STRIPE_PRICE_STARTER_MONTHLY,
+      annual: process.env.STRIPE_PRICE_STARTER_ANNUAL,
+    },
+    pro: {
+      monthly: process.env.STRIPE_PRICE_PRO_MONTHLY,
+      annual: process.env.STRIPE_PRICE_PRO_ANNUAL,
+    },
+    enterprise: {
+      monthly: process.env.STRIPE_PRICE_ENTERPRISE_MONTHLY,
+      annual: process.env.STRIPE_PRICE_ENTERPRISE_ANNUAL,
+    },
+  };
+  const val = map[planId]?.[billingCycle]?.trim();
+  return val && val.startsWith('price_') ? val : null;
+}
+
+function getSafeOrigin(req: Request): string {
+  const configuredAppUrl = process.env.APP_URL?.trim();
+  if (configuredAppUrl) {
+    try {
+      const parsed = new URL(configuredAppUrl);
+      if (parsed.protocol === 'https:' || parsed.protocol === 'http:') {
+        return parsed.origin;
+      }
+    } catch {
+      // ignore invalid APP_URL
+    }
+  }
+
+  const originHeader = req.headers.origin;
+  if (typeof originHeader === 'string' && originHeader) {
+    try {
+      const parsed = new URL(originHeader);
+      if (parsed.protocol === 'https:' || parsed.protocol === 'http:') {
+        return parsed.origin;
+      }
+    } catch {
+      // ignore invalid Origin
+    }
+  }
+
+  const forwardedProto = String(req.headers['x-forwarded-proto'] || req.protocol || 'https')
+    .split(',')[0]
+    .trim();
+  const safeProto = forwardedProto === 'http' ? 'http' : 'https';
+  const rawHost = String(req.headers['x-forwarded-host'] || req.get('host') || 'localhost:3000')
+    .split(',')[0]
+    .trim();
+  const safeHost = /^[a-zA-Z0-9.:-]+$/.test(rawHost) ? rawHost : 'localhost:3000';
+  return `${safeProto}://${safeHost}`;
+}
+
+function normalizeSubscriptionStatus(rawStatus?: string | null): ServerSubscriptionStatus {
+  switch (rawStatus) {
+    case 'active':
+      return 'active';
+    case 'trialing':
+      return 'trialing';
+    case 'past_due':
+    case 'unpaid':
+    case 'incomplete':
+      return 'past_due';
+    case 'canceled':
+    case 'incomplete_expired':
+    case 'paused':
+      return 'canceled';
+    default:
+      return 'active';
+  }
+}
+
+function extractPeriodEndIso(sub: any): string | undefined {
+  const ts =
+    typeof sub?.current_period_end === 'number'
+      ? sub.current_period_end
+      : typeof sub?.items?.data?.[0]?.current_period_end === 'number'
+      ? sub.items.data[0].current_period_end
+      : null;
+  return ts ? new Date(ts * 1000).toISOString() : undefined;
+}
+
+function inferPlanAndCycleFromSubscription(
+  sub: Stripe.Subscription,
+  fallbackPlan: ServerPlanId = 'pro',
+  fallbackCycle: ServerBillingCycle = 'monthly'
+): { planId: ServerPlanId; billingCycle: ServerBillingCycle } {
+  const metaPlan = sub.metadata?.planId;
+  const metaCycle = sub.metadata?.billingCycle;
+
+  let planId: ServerPlanId =
+    metaPlan === 'starter' || metaPlan === 'pro' || metaPlan === 'enterprise'
+      ? metaPlan
+      : fallbackPlan;
+  let billingCycle: ServerBillingCycle =
+    metaCycle === 'monthly' || metaCycle === 'annual' ? metaCycle : fallbackCycle;
+
+  const firstItem = sub.items?.data?.[0];
+  const price = firstItem?.price;
+  if (price) {
+    if (price.recurring?.interval === 'year') billingCycle = 'annual';
+    else if (price.recurring?.interval === 'month') billingCycle = 'monthly';
+
+    const priceId = price.id;
+    for (const p of ['starter', 'pro', 'enterprise'] as ServerPlanId[]) {
+      for (const c of ['monthly', 'annual'] as ServerBillingCycle[]) {
+        if (getConfiguredStripePriceId(p, c) === priceId) {
+          return { planId: p, billingCycle: c };
+        }
+      }
+    }
+
+    const amount = price.unit_amount;
+    if (amount === 1000 || amount === 9600) planId = 'starter';
+    else if (amount === 2000 || amount === 19200) planId = 'pro';
+    else if (amount === 3000 || amount === 28800) planId = 'enterprise';
+  }
+
+  return { planId, billingCycle };
+}
+
+function cacheSubscriptionRecord(record: WebhookSubscriptionRecord) {
+  webhookSubscriptionsByOrg.set(record.orgId, record);
+  webhookSubscriptionsBySubId.set(record.stripeSubscriptionId, record);
+}
+
+// Stripe Webhook Endpoint MUST be mounted before express.json() so signature verification gets raw body bytes
+app.post(
+  '/api/stripe/webhook',
+  express.raw({ type: 'application/json' }),
+  async (req: Request, res: Response) => {
+    const stripe = getStripeClient();
+    const webhookSecret = process.env.STRIPE_WEBHOOK_SECRET?.trim();
+    if (!stripe || !webhookSecret) {
+      return res.status(503).json({
+        error: 'Stripe webhook endpoint is not configured on the server.',
+      });
+    }
+
+    const signature = req.headers['stripe-signature'];
+    if (typeof signature !== 'string' || !signature) {
+      return res.status(400).json({ error: 'Missing Stripe-Signature header.' });
+    }
+
+    let event: Stripe.Event;
+    try {
+      event = stripe.webhooks.constructEvent(req.body, signature, webhookSecret);
+    } catch (err: any) {
+      console.warn('Stripe webhook signature verification failed:', err?.message);
+      return res.status(400).json({ error: `Webhook signature verification failed.` });
+    }
+
+    try {
+      switch (event.type) {
+        case 'checkout.session.completed': {
+          const session = event.data.object as Stripe.Checkout.Session;
+          const orgId = session.metadata?.orgId || session.client_reference_id || '';
+          const subId =
+            typeof session.subscription === 'string'
+              ? session.subscription
+              : session.subscription?.id || '';
+          const custId =
+            typeof session.customer === 'string'
+              ? session.customer
+              : session.customer?.id || '';
+          if (orgId && subId) {
+            const sub = await stripe.subscriptions.retrieve(subId);
+            const fallbackPlan =
+              session.metadata?.planId === 'starter' ||
+              session.metadata?.planId === 'pro' ||
+              session.metadata?.planId === 'enterprise'
+                ? session.metadata.planId
+                : 'pro';
+            const fallbackCycle =
+              session.metadata?.billingCycle === 'annual' ? 'annual' : 'monthly';
+            const { planId, billingCycle } = inferPlanAndCycleFromSubscription(
+              sub,
+              fallbackPlan,
+              fallbackCycle
+            );
+            cacheSubscriptionRecord({
+              orgId,
+              planId,
+              billingCycle,
+              subscriptionStatus: normalizeSubscriptionStatus(sub.status),
+              stripeCustomerId: custId || (typeof sub.customer === 'string' ? sub.customer : sub.customer.id),
+              stripeSubscriptionId: sub.id,
+              currentPeriodEnd: extractPeriodEndIso(sub),
+              updatedAt: new Date().toISOString(),
+              lastEventType: event.type,
+            });
+          }
+          break;
+        }
+        case 'customer.subscription.created':
+        case 'customer.subscription.updated':
+        case 'customer.subscription.deleted': {
+          const sub = event.data.object as Stripe.Subscription;
+          const existing = webhookSubscriptionsBySubId.get(sub.id);
+          const orgId = sub.metadata?.orgId || existing?.orgId || '';
+          if (orgId) {
+            const { planId, billingCycle } = inferPlanAndCycleFromSubscription(
+              sub,
+              existing?.planId || 'pro',
+              existing?.billingCycle || 'monthly'
+            );
+            cacheSubscriptionRecord({
+              orgId,
+              planId,
+              billingCycle,
+              subscriptionStatus:
+                event.type === 'customer.subscription.deleted'
+                  ? 'canceled'
+                  : normalizeSubscriptionStatus(sub.status),
+              stripeCustomerId:
+                typeof sub.customer === 'string' ? sub.customer : sub.customer?.id || '',
+              stripeSubscriptionId: sub.id,
+              currentPeriodEnd: extractPeriodEndIso(sub),
+              updatedAt: new Date().toISOString(),
+              lastEventType: event.type,
+            });
+          }
+          break;
+        }
+        case 'invoice.payment_failed': {
+          const invoice = event.data.object as any;
+          const subId =
+            typeof invoice?.subscription === 'string'
+              ? invoice.subscription
+              : invoice?.subscription?.id || invoice?.parent?.subscription_details?.subscription || '';
+          if (subId && webhookSubscriptionsBySubId.has(subId)) {
+            const existing = webhookSubscriptionsBySubId.get(subId)!;
+            cacheSubscriptionRecord({
+              ...existing,
+              subscriptionStatus: 'past_due',
+              updatedAt: new Date().toISOString(),
+              lastEventType: event.type,
+            });
+          }
+          break;
+        }
+        default:
+          break;
+      }
+      return res.json({ received: true });
+    } catch (err: any) {
+      console.error('Error processing Stripe webhook event:', err?.message || err);
+      return res.status(500).json({ error: 'Failed to process webhook event.' });
+    }
+  }
+);
 
 app.use(express.json({ limit: '2mb' }));
 
 // Helper to initialize Google GenAI SDK
 function getGeminiClient(): GoogleGenAI | null {
-  const apiKey = process.env.GEMINI_API_KEY;
+  const apiKey = process.env.GEMINI_API_KEY?.trim();
   if (!apiKey) {
     return null;
   }
@@ -105,12 +440,484 @@ function getGeminiClient(): GoogleGenAI | null {
   });
 }
 
+function formatGeminiError(error: any, fallbackMessage: string): { status: number; message: string; isAuthError: boolean } {
+  const rawMessage = String(error?.message || error || '');
+  const statusCode = Number(error?.status || error?.code || 0);
+  const lower = rawMessage.toLowerCase();
+
+  const isAuthError =
+    statusCode === 401 ||
+    statusCode === 403 ||
+    lower.includes('api key not valid') ||
+    lower.includes('api_key_invalid') ||
+    lower.includes('unauthenticated') ||
+    lower.includes('permission_denied') ||
+    lower.includes('access_token_type_unsupported');
+
+  if (isAuthError) {
+    return {
+      status: statusCode === 403 ? 403 : 401,
+      message:
+        'Gemini API key is missing or invalid for this model. Please select or update your API key in Settings > Secrets.',
+      isAuthError: true,
+    };
+  }
+
+  if (statusCode === 402 || lower.includes('prepayment credits')) {
+    return {
+      status: 402,
+      message:
+        'Gemini API prepayment credits are depleted. Please update your project billing in AI Studio or select another key in Settings > Secrets.',
+      isAuthError: false,
+    };
+  }
+
+  if (statusCode === 429 || lower.includes('resource_exhausted') || lower.includes('quota')) {
+    return {
+      status: 429,
+      message:
+        'Gemini API quota exceeded. Please check your billing-enabled API key in Settings > Secrets.',
+      isAuthError: false,
+    };
+  }
+
+  if (statusCode === 404 || lower.includes('not_found')) {
+    return {
+      status: 404,
+      message: 'The configured Gemini model was not found or is unsupported.',
+      isAuthError: false,
+    };
+  }
+
+  return {
+    status: statusCode >= 400 && statusCode < 600 ? statusCode : 500,
+    message: fallbackMessage,
+    isAuthError: false,
+  };
+}
+
 // Public SaaS Healthcheck Endpoint
 app.get('/api/health', (_req: Request, res: Response) => {
   res.json({
     status: 'ok',
     service: 'event-production-studio-saas',
     authConfigured: Boolean(adminApp),
+    stripeConfigured: Boolean(process.env.STRIPE_SECRET_KEY?.trim()),
+    timestamp: new Date().toISOString(),
+  });
+});
+
+// Public Stripe Configuration Capabilities Endpoint
+app.get('/api/stripe/config', (_req: Request, res: Response) => {
+  const secretKey = process.env.STRIPE_SECRET_KEY?.trim() || '';
+  const publishableKey =
+    process.env.STRIPE_PUBLISHABLE_KEY?.trim() ||
+    process.env.VITE_STRIPE_PUBLISHABLE_KEY?.trim() ||
+    '';
+  const mode = !secretKey
+    ? 'unconfigured'
+    : secretKey.startsWith('sk_live_')
+    ? 'live'
+    : 'test';
+  res.json({
+    configured: Boolean(secretKey),
+    mode,
+    publishableKey,
+    customCheckoutEnabled: Boolean(secretKey && publishableKey),
+    webhookConfigured: Boolean(process.env.STRIPE_WEBHOOK_SECRET?.trim()),
+    plans: SERVER_PLANS,
+  });
+});
+
+// Create Authenticated Stripe Checkout Subscription Session (Custom Elements clientSecret or Hosted URL)
+app.post(
+  '/api/stripe/create-checkout-session',
+  requireFirebaseAuth,
+  async (req: AuthenticatedRequest, res: Response) => {
+    try {
+      const stripe = getStripeClient();
+      if (!stripe) {
+        return res.status(503).json({
+          error:
+            'Stripe billing is not yet configured on the server. Add STRIPE_SECRET_KEY in Settings > Secrets.',
+        });
+      }
+
+      const { orgId, planId, billingCycle, customerId, uiMode } = req.body || {};
+      if (typeof orgId !== 'string' || !VALID_ORG_ID_REGEX.test(orgId)) {
+        return res.status(400).json({ error: 'Valid organization ID is required.' });
+      }
+      if (planId !== 'starter' && planId !== 'pro' && planId !== 'enterprise') {
+        return res.status(400).json({ error: 'Invalid subscription tier requested.' });
+      }
+      if (billingCycle !== 'monthly' && billingCycle !== 'annual') {
+        return res.status(400).json({ error: 'Billing cycle must be monthly or annual.' });
+      }
+
+      const publishableKey =
+        process.env.STRIPE_PUBLISHABLE_KEY?.trim() ||
+        process.env.VITE_STRIPE_PUBLISHABLE_KEY?.trim() ||
+        '';
+      const resolvedUiMode: 'elements' | 'hosted' =
+        uiMode === 'hosted'
+          ? 'hosted'
+          : uiMode === 'elements' || Boolean(publishableKey)
+          ? 'elements'
+          : 'hosted';
+
+      const spec = SERVER_PLANS[planId as ServerPlanId];
+      const configuredPriceId = getConfiguredStripePriceId(planId, billingCycle);
+      const baseUrl = getSafeOrigin(req);
+
+      // Verify existing customer ownership before attaching to Checkout
+      let verifiedCustomerId: string | undefined;
+      if (typeof customerId === 'string' && VALID_STRIPE_ID_REGEX.test(customerId)) {
+        try {
+          const subs = await stripe.subscriptions.list({
+            customer: customerId,
+            status: 'all',
+            limit: 10,
+          });
+          if (subs.data.some((s) => s.metadata?.orgId === orgId)) {
+            verifiedCustomerId = customerId;
+          }
+        } catch {
+          verifiedCustomerId = undefined;
+        }
+      }
+
+      const lineItem: Stripe.Checkout.SessionCreateParams.LineItem = configuredPriceId
+        ? { price: configuredPriceId, quantity: 1 }
+        : {
+            price_data: {
+              currency: 'usd',
+              unit_amount: billingCycle === 'annual' ? spec.annualCents : spec.monthlyCents,
+              recurring: {
+                interval: billingCycle === 'annual' ? 'year' : 'month',
+              },
+              product_data: {
+                name: `StageLedger Studio — ${spec.name}`,
+                description: spec.description,
+              },
+            },
+            quantity: 1,
+          };
+
+      const returnUrl = `${baseUrl}/?stripe_status=success&org_id=${encodeURIComponent(
+        orgId
+      )}&session_id={CHECKOUT_SESSION_ID}`;
+
+      const sessionParams: Stripe.Checkout.SessionCreateParams = {
+        mode: 'subscription',
+        line_items: [lineItem],
+        client_reference_id: orgId,
+        allow_promotion_codes: true,
+        metadata: {
+          orgId,
+          uid: req.user!.uid,
+          planId,
+          billingCycle,
+        },
+        subscription_data: {
+          metadata: {
+            orgId,
+            uid: req.user!.uid,
+            planId,
+            billingCycle,
+          },
+        },
+        ...(resolvedUiMode === 'elements'
+          ? {
+              ui_mode: 'elements' as const,
+              return_url: returnUrl,
+            }
+          : {
+              success_url: returnUrl,
+              cancel_url: `${baseUrl}/?stripe_status=cancel&org_id=${encodeURIComponent(orgId)}`,
+            }),
+      };
+
+      if (verifiedCustomerId) {
+        sessionParams.customer = verifiedCustomerId;
+      } else if (req.user?.email) {
+        sessionParams.customer_email = req.user.email;
+      }
+
+      const session = await stripe.checkout.sessions.create(sessionParams);
+      return res.json({
+        sessionId: session.id,
+        clientSecret: session.client_secret || undefined,
+        url: session.url || undefined,
+        uiMode: resolvedUiMode,
+      });
+    } catch (error: any) {
+      console.error('Error creating Stripe Checkout session:', error?.message || error);
+      return res.status(500).json({
+        error: error?.message || 'Could not start Stripe Checkout session.',
+      });
+    }
+  }
+);
+
+// Verify Completed Stripe Checkout Session against Stripe API
+app.post(
+  '/api/stripe/verify-session',
+  requireFirebaseAuth,
+  async (req: AuthenticatedRequest, res: Response) => {
+    try {
+      const stripe = getStripeClient();
+      if (!stripe) {
+        return res.status(503).json({
+          error: 'Stripe billing is not configured on the server.',
+        });
+      }
+
+      const { sessionId, orgId } = req.body || {};
+      if (typeof orgId !== 'string' || !VALID_ORG_ID_REGEX.test(orgId)) {
+        return res.status(400).json({ error: 'Valid organization ID is required.' });
+      }
+      if (typeof sessionId !== 'string' || !VALID_STRIPE_ID_REGEX.test(sessionId)) {
+        return res.status(400).json({ error: 'Valid Stripe Checkout session ID is required.' });
+      }
+
+      const session = await stripe.checkout.sessions.retrieve(sessionId, {
+        expand: ['subscription'],
+      });
+
+      if (session.metadata?.orgId !== orgId || session.client_reference_id !== orgId) {
+        return res.status(403).json({
+          error: 'Checkout session does not belong to this workspace.',
+        });
+      }
+      if (session.metadata?.uid && session.metadata.uid !== req.user!.uid) {
+        return res.status(403).json({
+          error: 'Checkout session was initiated by a different user account.',
+        });
+      }
+
+      const isComplete =
+        session.status === 'complete' &&
+        (session.payment_status === 'paid' || session.payment_status === 'no_payment_required');
+      if (!isComplete) {
+        return res.status(409).json({
+          error:
+            'Checkout payment is not completed yet. Complete payment in Stripe Checkout and try verifying again.',
+        });
+      }
+
+      const subObj =
+        typeof session.subscription === 'string'
+          ? await stripe.subscriptions.retrieve(session.subscription)
+          : (session.subscription as Stripe.Subscription | null);
+
+      const fallbackPlan: ServerPlanId =
+        session.metadata?.planId === 'starter' ||
+        session.metadata?.planId === 'pro' ||
+        session.metadata?.planId === 'enterprise'
+          ? session.metadata.planId
+          : 'pro';
+      const fallbackCycle: ServerBillingCycle =
+        session.metadata?.billingCycle === 'annual' ? 'annual' : 'monthly';
+
+      const { planId, billingCycle } = subObj
+        ? inferPlanAndCycleFromSubscription(subObj, fallbackPlan, fallbackCycle)
+        : { planId: fallbackPlan, billingCycle: fallbackCycle };
+
+      const subscriptionStatus: ServerSubscriptionStatus = subObj
+        ? normalizeSubscriptionStatus(subObj.status)
+        : 'active';
+
+      const stripeCustomerId =
+        typeof session.customer === 'string'
+          ? session.customer
+          : session.customer?.id ||
+            (subObj && typeof subObj.customer === 'string' ? subObj.customer : '') ||
+            '';
+      const stripeSubscriptionId = subObj?.id || '';
+      const currentPeriodEnd = subObj ? extractPeriodEndIso(subObj) : undefined;
+
+      if (stripeSubscriptionId) {
+        cacheSubscriptionRecord({
+          orgId,
+          planId,
+          billingCycle,
+          subscriptionStatus,
+          stripeCustomerId,
+          stripeSubscriptionId,
+          currentPeriodEnd,
+          updatedAt: new Date().toISOString(),
+          lastEventType: 'verify_session',
+        });
+      }
+
+      return res.json({
+        verified: true,
+        planId,
+        billingCycle,
+        subscriptionStatus,
+        stripeCustomerId,
+        stripeSubscriptionId,
+        stripeCheckoutSessionId: session.id,
+        currentPeriodEnd,
+      });
+    } catch (error: any) {
+      console.error('Error verifying Stripe Checkout session:', error?.message || error);
+      return res.status(500).json({
+        error: error?.message || 'Could not verify Stripe Checkout session.',
+      });
+    }
+  }
+);
+
+// Sync Live Subscription State from Stripe API & Webhook Cache
+app.post(
+  '/api/stripe/sync-subscription',
+  requireFirebaseAuth,
+  async (req: AuthenticatedRequest, res: Response) => {
+    try {
+      const stripe = getStripeClient();
+      if (!stripe) {
+        return res.status(503).json({
+          error: 'Stripe billing is not configured on the server.',
+        });
+      }
+
+      const { orgId, stripeSubscriptionId } = req.body || {};
+      if (typeof orgId !== 'string' || !VALID_ORG_ID_REGEX.test(orgId)) {
+        return res.status(400).json({ error: 'Valid organization ID is required.' });
+      }
+
+      const cached = webhookSubscriptionsByOrg.get(orgId);
+      const targetSubId =
+        typeof stripeSubscriptionId === 'string' && VALID_STRIPE_ID_REGEX.test(stripeSubscriptionId)
+          ? stripeSubscriptionId
+          : cached?.stripeSubscriptionId;
+
+      if (!targetSubId) {
+        return res.status(404).json({
+          error: 'No Stripe subscription is linked to this workspace yet.',
+        });
+      }
+
+      const sub = await stripe.subscriptions.retrieve(targetSubId);
+      if (sub.metadata?.orgId && sub.metadata.orgId !== orgId) {
+        return res.status(403).json({
+          error: 'Subscription does not belong to this workspace.',
+        });
+      }
+      if (!sub.metadata?.orgId && cached?.orgId !== orgId) {
+        return res.status(403).json({
+          error: 'Subscription ownership could not be verified for this workspace.',
+        });
+      }
+
+      const { planId, billingCycle } = inferPlanAndCycleFromSubscription(
+        sub,
+        cached?.planId || 'pro',
+        cached?.billingCycle || 'monthly'
+      );
+      const subscriptionStatus =
+        cached?.stripeSubscriptionId === sub.id &&
+        cached?.lastEventType === 'customer.subscription.deleted'
+          ? 'canceled'
+          : normalizeSubscriptionStatus(sub.status);
+      const stripeCustomerId =
+        typeof sub.customer === 'string' ? sub.customer : sub.customer?.id || '';
+      const currentPeriodEnd = extractPeriodEndIso(sub);
+
+      cacheSubscriptionRecord({
+        orgId,
+        planId,
+        billingCycle,
+        subscriptionStatus,
+        stripeCustomerId,
+        stripeSubscriptionId: sub.id,
+        currentPeriodEnd,
+        updatedAt: new Date().toISOString(),
+        lastEventType: 'sync_subscription',
+      });
+
+      return res.json({
+        synced: true,
+        planId,
+        billingCycle,
+        subscriptionStatus,
+        stripeCustomerId,
+        stripeSubscriptionId: sub.id,
+        currentPeriodEnd,
+      });
+    } catch (error: any) {
+      console.error('Error syncing Stripe subscription:', error?.message || error);
+      return res.status(500).json({
+        error: error?.message || 'Could not sync Stripe subscription.',
+      });
+    }
+  }
+);
+
+// Create Authenticated Stripe Customer Billing Portal Session
+app.post(
+  '/api/stripe/create-portal-session',
+  requireFirebaseAuth,
+  async (req: AuthenticatedRequest, res: Response) => {
+    try {
+      const stripe = getStripeClient();
+      if (!stripe) {
+        return res.status(503).json({
+          error: 'Stripe billing is not configured on the server.',
+        });
+      }
+
+      const { orgId, stripeCustomerId } = req.body || {};
+      if (typeof orgId !== 'string' || !VALID_ORG_ID_REGEX.test(orgId)) {
+        return res.status(400).json({ error: 'Valid organization ID is required.' });
+      }
+      if (typeof stripeCustomerId !== 'string' || !VALID_STRIPE_ID_REGEX.test(stripeCustomerId)) {
+        return res.status(400).json({
+          error: 'A valid Stripe customer ID is required to open the billing portal.',
+        });
+      }
+
+      // Verify the customer owns a subscription for this orgId
+      const subs = await stripe.subscriptions.list({
+        customer: stripeCustomerId,
+        status: 'all',
+        limit: 10,
+      });
+      const cached = webhookSubscriptionsByOrg.get(orgId);
+      const ownsCustomer =
+        subs.data.some((s) => s.metadata?.orgId === orgId) ||
+        cached?.stripeCustomerId === stripeCustomerId;
+
+      if (!ownsCustomer) {
+        return res.status(403).json({
+          error: 'Stripe customer record does not match this workspace.',
+        });
+      }
+
+      const baseUrl = getSafeOrigin(req);
+      const portalSession = await stripe.billingPortal.sessions.create({
+        customer: stripeCustomerId,
+        return_url: `${baseUrl}/?stripe_status=portal_return&org_id=${encodeURIComponent(orgId)}`,
+      });
+
+      return res.json({ url: portalSession.url });
+    } catch (error: any) {
+      console.error('Error creating Stripe billing portal session:', error?.message || error);
+      return res.status(500).json({
+        error: error?.message || 'Could not create Stripe billing portal session.',
+      });
+    }
+  }
+);
+
+// Public SaaS Healthcheck Endpoint
+app.get('/api/health', (_req: Request, res: Response) => {
+  res.json({
+    status: 'ok',
+    service: 'event-production-studio-saas',
+    authConfigured: Boolean(adminApp),
+    stripeConfigured: Boolean(process.env.STRIPE_SECRET_KEY?.trim()),
     timestamp: new Date().toISOString(),
   });
 });
@@ -136,7 +943,7 @@ app.post(
         });
       }
 
-      const systemInstruction = `You are a world-class Corporate Audio-Visual (AV) Production Director and Senior Technical Producer at "${String(project.companyInfo?.companyName || 'In The Wind AV').slice(0, 120)}".
+      const systemInstruction = `You are a world-class Corporate Audio-Visual (AV) Production Director and Senior Technical Producer at "${String(project.companyInfo?.companyName || 'My Production Studio').slice(0, 120)}".
 You write authoritative, impeccably structured, client-winning live event production proposals.
 The tone is polished, executive, reassuring, highly technically competent, and transparent.
 
@@ -222,10 +1029,14 @@ Format with elegant Markdown headings, clean bullet points, and realistic profes
         });
         generatedText = response.text || '';
       } catch (argonError: any) {
-        console.warn('gemini-4-argon call failed, falling back to gemini-3.8-flash:', argonError?.message);
-        usedModel = 'gemini-3.8-flash';
+        const formatted = formatGeminiError(argonError, 'Failed to generate proposal using AI service.');
+        if (formatted.isAuthError) {
+          throw argonError;
+        }
+        console.warn('gemini-4-argon call failed, falling back to gemini-4-hydrogen:', argonError?.message);
+        usedModel = 'gemini-4-hydrogen';
         const response = await ai.models.generateContent({
-          model: 'gemini-3.8-flash',
+          model: 'gemini-4-hydrogen',
           contents: userPrompt,
           config: {
             systemInstruction,
@@ -244,8 +1055,9 @@ Format with elegant Markdown headings, clean bullet points, and realistic profes
       });
     } catch (error: any) {
       console.error('Error generating proposal:', error);
-      return res.status(500).json({
-        error: 'Failed to generate proposal using AI service.',
+      const formatted = formatGeminiError(error, 'Failed to generate proposal using AI service.');
+      return res.status(formatted.status).json({
+        error: formatted.message,
       });
     }
   }
@@ -311,10 +1123,14 @@ Provide expert, production-tested recommendations.`;
         });
         resultText = response.text || '';
       } catch (err: any) {
-        console.warn('gemini-4-argon assist failed, fallback to gemini-3.8-flash:', err?.message);
-        modelUsed = 'gemini-3.8-flash';
+        const formatted = formatGeminiError(err, 'AI assist request failed.');
+        if (formatted.isAuthError) {
+          throw err;
+        }
+        console.warn('gemini-4-argon assist failed, fallback to gemini-4-hydrogen:', err?.message);
+        modelUsed = 'gemini-4-hydrogen';
         const response = await ai.models.generateContent({
-          model: 'gemini-3.8-flash',
+          model: 'gemini-4-hydrogen',
           contents: userPrompt,
           config: {
             systemInstruction,
@@ -333,7 +1149,8 @@ Provide expert, production-tested recommendations.`;
       });
     } catch (error: any) {
       console.error('Error in AI assist:', error);
-      return res.status(500).json({ error: 'AI assist request failed.' });
+      const formatted = formatGeminiError(error, 'AI assist request failed.');
+      return res.status(formatted.status).json({ error: formatted.message });
     }
   }
 );
@@ -342,11 +1159,23 @@ Provide expert, production-tested recommendations.`;
 async function startServer() {
   if (!isProd) {
     const { createServer: createViteServer } = await import('vite');
-    const vite = await createViteServer({
-      server: { middlewareMode: true },
+    const viteReady = createViteServer({
+      server: { middlewareMode: true, hmr: false },
       appType: 'spa',
+    }).then((vite) => vite.middlewares);
+
+    viteReady.catch((err) => {
+      console.error('Vite middleware initialization failed:', err);
     });
-    app.use(vite.middlewares);
+
+    app.use(async (req, res, next) => {
+      try {
+        const mw = await viteReady;
+        return mw(req, res, next);
+      } catch (err) {
+        return next(err);
+      }
+    });
   } else {
     const distPath = path.resolve(__dirname, 'dist');
     app.use(express.static(distPath));

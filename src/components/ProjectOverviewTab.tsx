@@ -109,7 +109,7 @@ export const ProjectOverviewTab: React.FC<ProjectOverviewTabProps> = ({
             value={project.clientName}
             onChange={(e) => onChange({ ...project, clientName: e.target.value })}
             className="text-base text-[var(--ink)] bg-transparent py-1 border-b border-[var(--ink-faint)] focus:outline-none focus:border-[var(--accent)] transition"
-            placeholder="Sarah Jenkins"
+            placeholder="Client Representative Name"
           />
         </div>
 
@@ -122,7 +122,7 @@ export const ProjectOverviewTab: React.FC<ProjectOverviewTabProps> = ({
             value={project.clientCompany}
             onChange={(e) => onChange({ ...project, clientCompany: e.target.value })}
             className="text-base text-[var(--ink)] bg-transparent py-1 border-b border-[var(--ink-faint)] focus:outline-none focus:border-[var(--accent)] transition"
-            placeholder="Apex Global Technologies"
+            placeholder="Client Organization / Brand"
           />
         </div>
 
@@ -135,7 +135,7 @@ export const ProjectOverviewTab: React.FC<ProjectOverviewTabProps> = ({
             value={project.meetingPlanner}
             onChange={(e) => onChange({ ...project, meetingPlanner: e.target.value })}
             className="text-base text-[var(--ink)] bg-transparent py-1 border-b border-[var(--ink-faint)] focus:outline-none focus:border-[var(--accent)] transition"
-            placeholder="Marcus Vance"
+            placeholder="Agency or Meeting Planner"
           />
         </div>
 
@@ -148,7 +148,7 @@ export const ProjectOverviewTab: React.FC<ProjectOverviewTabProps> = ({
             value={project.clientEmail}
             onChange={(e) => onChange({ ...project, clientEmail: e.target.value })}
             className="text-base text-[var(--ink)] bg-transparent py-1 border-b border-[var(--ink-faint)] focus:outline-none focus:border-[var(--accent)] transition"
-            placeholder="sjenkins@apextech.io"
+            placeholder="client@company.com"
           />
         </div>
 
@@ -174,7 +174,7 @@ export const ProjectOverviewTab: React.FC<ProjectOverviewTabProps> = ({
             value={project.venueContact}
             onChange={(e) => onChange({ ...project, venueContact: e.target.value })}
             className="text-base text-[var(--ink)] bg-transparent py-1 border-b border-[var(--ink-faint)] focus:outline-none focus:border-[var(--accent)] transition"
-            placeholder="Linda Morales (In-House Services)"
+            placeholder="Venue Event Services Contact"
           />
         </div>
 
@@ -187,7 +187,7 @@ export const ProjectOverviewTab: React.FC<ProjectOverviewTabProps> = ({
             value={project.city}
             onChange={(e) => onChange({ ...project, city: e.target.value })}
             className="text-base text-[var(--ink)] bg-transparent py-1 border-b border-[var(--ink-faint)] focus:outline-none focus:border-[var(--accent)] transition"
-            placeholder="Orlando"
+            placeholder="Event City"
           />
         </div>
 

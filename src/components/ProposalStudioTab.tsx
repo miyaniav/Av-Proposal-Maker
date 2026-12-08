@@ -106,7 +106,14 @@ export const ProposalStudioTab: React.FC<ProposalStudioTabProps> = ({
         }),
       });
 
-      const data = await response.json();
+      const rawText = await response.text();
+      let data: any = {};
+      try {
+        data = rawText ? JSON.parse(rawText) : {};
+      } catch {
+        data = { error: rawText || 'Failed to parse proposal generation response.' };
+      }
+
       if (!response.ok) {
         throw new Error(data.error || 'Failed to generate proposal.');
       }
@@ -468,7 +475,13 @@ ${proposal.signatureBlock}
 
             {previewMode ? (
               <div className="prose max-w-none text-slate-800 text-sm leading-relaxed whitespace-pre-wrap sans">
-                {proposal[activeSection]}
+                {proposal[activeSection] ? (
+                  proposal[activeSection]
+                ) : (
+                  <p className="text-slate-400 italic">
+                    No content drafted for this section yet. Click "Edit Raw Text" to write custom copy or use "Generate with Gemini" above.
+                  </p>
+                )}
 
                 {activeSection === 'paymentTerms' && (
                   <div className="mt-8 pt-6 border-t border-[var(--ink-faint)] not-prose">

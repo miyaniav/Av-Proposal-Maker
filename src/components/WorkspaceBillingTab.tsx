@@ -12,6 +12,11 @@ import {
   X,
   Save,
   Sparkles,
+  RotateCcw,
+  AlertTriangle,
+  ExternalLink,
+  RefreshCw,
+  Lock,
 } from 'lucide-react';
 import {
   BillingCycle,
@@ -24,6 +29,7 @@ import {
 } from '../types/saas';
 import { CompanyInfo } from '../types/project';
 import { SAAS_PLANS, SAAS_PLANS_LIST } from '../data/plans';
+import { StripeCheckoutModal, StripeCheckoutModalData } from './StripeCheckoutModal';
 
 interface WorkspaceBillingTabProps {
   isSandbox: boolean;
@@ -38,13 +44,26 @@ interface WorkspaceBillingTabProps {
   onSignIn: () => void;
   onSwitchOrg: (orgId: string) => void;
   onCreateOrg: (name: string) => Promise<void>;
-  onUpdatePlan: (planId: PlanId, cycle: BillingCycle) => Promise<void>;
+  onStartStripeCheckout: (
+    planId: PlanId,
+    cycle: BillingCycle,
+    uiMode?: 'elements' | 'hosted'
+  ) => Promise<{
+    sessionId: string;
+    uiMode: 'elements' | 'hosted';
+    clientSecret?: string;
+    url?: string;
+  }>;
+  onVerifyStripeSession: (sessionId: string) => Promise<void>;
+  onSyncStripeSubscription: () => Promise<void>;
+  onCreateStripePortal: () => Promise<{ url: string }>;
   onUpdateBranding: (orgName: string, companyInfo: CompanyInfo) => Promise<void>;
   onInviteMember: (email: string, role: Exclude<OrgRole, 'owner'>) => Promise<void>;
   onRevokeInvite: (inviteId: string) => Promise<void>;
   onAcceptInvite: (invite: OrganizationInvite) => Promise<void>;
   onUpdateMemberRole: (memberId: string, role: OrgRole) => Promise<void>;
   onRemoveMember: (memberId: string) => Promise<void>;
+  onClearWorkspaceData?: () => Promise<void>;
 }
 
 export const WorkspaceBillingTab: React.FC<WorkspaceBillingTabProps> = ({
@@ -60,13 +79,17 @@ export const WorkspaceBillingTab: React.FC<WorkspaceBillingTabProps> = ({
   onSignIn,
   onSwitchOrg,
   onCreateOrg,
-  onUpdatePlan,
+  onStartStripeCheckout,
+  onVerifyStripeSession,
+  onSyncStripeSubscription,
+  onCreateStripePortal,
   onUpdateBranding,
   onInviteMember,
   onRevokeInvite,
   onAcceptInvite,
   onUpdateMemberRole,
   onRemoveMember,
+  onClearWorkspaceData,
 }) => {
   const [billingCycle, setBillingCycle] = useState<BillingCycle>(
     organization?.billingCycle || 'monthly'
@@ -79,11 +102,27 @@ export const WorkspaceBillingTab: React.FC<WorkspaceBillingTabProps> = ({
   const [inviteBusy, setInviteBusy] = useState(false);
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
+  const [confirmReset, setConfirmReset] = useState(false);
+  const [resetBusy, setResetBusy] = useState(false);
 
-  const [orgNameDraft, setOrgNameDraft] = useState(organization?.name || 'In The Wind AV');
+  const [stripeConfig, setStripeConfig] = useState<{
+    configured: boolean;
+    mode: 'live' | 'test' | 'unconfigured';
+    publishableKey: string;
+    customCheckoutEnabled: boolean;
+    webhookConfigured: boolean;
+  } | null>(null);
+  const [checkoutBusyPlanId, setCheckoutBusyPlanId] = useState<PlanId | null>(null);
+  const [checkoutModal, setCheckoutModal] = useState<StripeCheckoutModalData | null>(null);
+  const [verifyingSession, setVerifyingSession] = useState(false);
+  const [syncingSubscription, setSyncingSubscription] = useState(false);
+  const [portalBusy, setPortalBusy] = useState(false);
+  const [portalUrl, setPortalUrl] = useState<string | null>(null);
+
+  const [orgNameDraft, setOrgNameDraft] = useState(organization?.name || 'My Production Studio');
   const [brandingDraft, setBrandingDraft] = useState<CompanyInfo>(
     organization?.companyInfo || {
-      companyName: 'In The Wind AV',
+      companyName: 'My Production Studio',
       tagline: '',
       contactName: '',
       contactEmail: '',
@@ -103,6 +142,45 @@ export const WorkspaceBillingTab: React.FC<WorkspaceBillingTabProps> = ({
       setBillingCycle(organization.billingCycle);
     }
   }, [organization]);
+
+  React.useEffect(() => {
+    let mounted = true;
+    fetch('/api/stripe/config')
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data) => {
+        if (mounted && data) {
+          setStripeConfig({
+            configured: Boolean(data.configured),
+            mode: data.mode || 'unconfigured',
+            publishableKey: String(data.publishableKey || ''),
+            customCheckoutEnabled: Boolean(data.customCheckoutEnabled),
+            webhookConfigured: Boolean(data.webhookConfigured),
+          });
+        }
+      })
+      .catch(() => {
+        // Non-fatal
+      });
+    return () => {
+      mounted = false;
+    };
+  }, []);
+
+  const handleConfirmResetWorkspace = async () => {
+    if (!onClearWorkspaceData) return;
+    setResetBusy(true);
+    setErrorMessage(null);
+    setStatusMessage(null);
+    try {
+      await onClearWorkspaceData();
+      setConfirmReset(false);
+      setStatusMessage('All workspace projects, snapshots, and branding were cleared to a clean slate.');
+    } catch (err: any) {
+      setErrorMessage(err.message || 'Failed to clear workspace data.');
+    } finally {
+      setResetBusy(false);
+    }
+  };
 
   if (isSandbox || !organization) {
     return (
@@ -136,6 +214,58 @@ export const WorkspaceBillingTab: React.FC<WorkspaceBillingTabProps> = ({
             <span>Connect Google Account & Sync Cloud</span>
           </button>
         </div>
+
+        {onClearWorkspaceData && (
+          <div className="luxury-card p-8 bg-white border border-rose-200/70 space-y-4">
+            <div className="flex items-start gap-3">
+              <AlertTriangle className="w-5 h-5 text-rose-600 shrink-0 mt-0.5" />
+              <div className="space-y-1">
+                <h3 className="serif text-2xl font-semibold text-slate-950">
+                  Clear Sandbox Browser Data
+                </h3>
+                <p className="sans text-xs text-slate-600 leading-relaxed">
+                  Remove all locally cached projects and reset the sandbox to a single blank event canvas.
+                </p>
+              </div>
+            </div>
+
+            {statusMessage && (
+              <div className="p-3 bg-emerald-50 border border-emerald-200 rounded text-xs text-emerald-800">
+                {statusMessage}
+              </div>
+            )}
+
+            {confirmReset ? (
+              <div className="flex flex-wrap items-center gap-3 pt-1">
+                <button
+                  type="button"
+                  disabled={resetBusy}
+                  onClick={handleConfirmResetWorkspace}
+                  className="px-5 py-2 rounded-full bg-rose-600 hover:bg-rose-700 text-white mono text-xs font-bold transition cursor-pointer"
+                >
+                  {resetBusy ? 'Clearing...' : 'Confirm Clear Local Data'}
+                </button>
+                <button
+                  type="button"
+                  disabled={resetBusy}
+                  onClick={() => setConfirmReset(false)}
+                  className="px-4 py-2 text-xs text-slate-600 hover:text-slate-950 cursor-pointer"
+                >
+                  Cancel
+                </button>
+              </div>
+            ) : (
+              <button
+                type="button"
+                onClick={() => setConfirmReset(true)}
+                className="px-5 py-2.5 rounded-full border border-rose-300 text-rose-700 hover:bg-rose-50 mono text-xs font-bold transition inline-flex items-center gap-2 cursor-pointer"
+              >
+                <RotateCcw className="w-3.5 h-3.5" />
+                <span>Clear Sandbox Data</span>
+              </button>
+            )}
+          </div>
+        )}
       </div>
     );
   }
@@ -194,11 +324,74 @@ export const WorkspaceBillingTab: React.FC<WorkspaceBillingTabProps> = ({
     if (!canManage) return;
     setErrorMessage(null);
     setStatusMessage(null);
+    setCheckoutBusyPlanId(planId);
     try {
-      await onUpdatePlan(planId, billingCycle);
-      setStatusMessage(`Subscription updated to ${SAAS_PLANS[planId].name} (${billingCycle}).`);
+      const preferredMode: 'elements' | 'hosted' =
+        stripeConfig?.publishableKey || import.meta.env.VITE_STRIPE_PUBLISHABLE_KEY
+          ? 'elements'
+          : 'hosted';
+      const session = await onStartStripeCheckout(planId, billingCycle, preferredMode);
+      setCheckoutModal({
+        planId,
+        cycle: billingCycle,
+        sessionId: session.sessionId,
+        uiMode: session.uiMode,
+        clientSecret: session.clientSecret,
+        url: session.url,
+        publishableKey: stripeConfig?.publishableKey || '',
+      });
     } catch (err: any) {
-      setErrorMessage(err.message || 'Failed to update subscription plan.');
+      setErrorMessage(err.message || 'Failed to initiate Stripe Checkout.');
+    } finally {
+      setCheckoutBusyPlanId(null);
+    }
+  };
+
+  const handleVerifyCheckoutModal = async (sessionId: string) => {
+    if (!checkoutModal) return;
+    setVerifyingSession(true);
+    setErrorMessage(null);
+    setStatusMessage(null);
+    try {
+      await onVerifyStripeSession(sessionId);
+      const activatedPlan = SAAS_PLANS[checkoutModal.planId];
+      setStatusMessage(
+        `Payment verified! Subscription activated on ${activatedPlan.name} (${checkoutModal.cycle}).`
+      );
+      setCheckoutModal(null);
+    } catch (err: any) {
+      setErrorMessage(err.message || 'Could not verify Stripe payment status yet.');
+    } finally {
+      setVerifyingSession(false);
+    }
+  };
+
+  const handleSyncSubscriptionClick = async () => {
+    setSyncingSubscription(true);
+    setErrorMessage(null);
+    setStatusMessage(null);
+    try {
+      await onSyncStripeSubscription();
+      setStatusMessage('Subscription status synced from Stripe.');
+    } catch (err: any) {
+      setErrorMessage(err.message || 'Failed to sync subscription from Stripe.');
+    } finally {
+      setSyncingSubscription(false);
+    }
+  };
+
+  const handlePreparePortalClick = async () => {
+    setPortalBusy(true);
+    setErrorMessage(null);
+    setStatusMessage(null);
+    try {
+      const { url } = await onCreateStripePortal();
+      setPortalUrl(url);
+      setStatusMessage('Stripe Billing Portal link ready below.');
+    } catch (err: any) {
+      setErrorMessage(err.message || 'Could not generate Stripe Billing Portal link.');
+    } finally {
+      setPortalBusy(false);
     }
   };
 
@@ -346,43 +539,136 @@ export const WorkspaceBillingTab: React.FC<WorkspaceBillingTabProps> = ({
         </div>
       </div>
 
-      {/* Subscription Plan Management */}
+      {/* Subscription Plan Management (Stripe Checkout) */}
       <div className="luxury-card p-8 bg-white space-y-6">
         <div className="flex flex-wrap items-center justify-between gap-4 border-b border-[var(--ink-faint)] pb-4">
           <div className="flex items-center gap-2.5">
             <CreditCard className="w-5 h-5 text-[var(--accent)]" />
             <div>
-              <h2 className="serif text-2xl font-semibold text-slate-950">Subscription & Plan Tiers</h2>
-              <p className="sans text-xs text-slate-600">
-                Status: <strong className="uppercase">{organization.subscriptionStatus}</strong> · Switch tiers instantly as your production calendar scales.
+              <div className="flex flex-wrap items-center gap-2">
+                <h2 className="serif text-2xl font-semibold text-slate-950">Subscription & Plan Tiers</h2>
+                {stripeConfig && (
+                  <span
+                    className={`mono text-[10px] font-bold px-2 py-0.5 rounded ${
+                      stripeConfig.configured
+                        ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
+                        : 'bg-amber-50 text-amber-800 border border-amber-200'
+                    }`}
+                  >
+                    {stripeConfig.configured
+                      ? `STRIPE ${stripeConfig.mode.toUpperCase()} CHECKOUT`
+                      : 'STRIPE KEY REQUIRED'}
+                  </span>
+                )}
+              </div>
+              <p className="sans text-xs text-slate-600 mt-0.5">
+                Status:{' '}
+                <strong
+                  className={`uppercase ${
+                    organization.subscriptionStatus === 'active'
+                      ? 'text-emerald-700'
+                      : organization.subscriptionStatus === 'past_due' ||
+                        organization.subscriptionStatus === 'canceled'
+                      ? 'text-rose-700'
+                      : 'text-[var(--accent)]'
+                  }`}
+                >
+                  {organization.subscriptionStatus}
+                </strong>
+                {organization.currentPeriodEnd && (
+                  <span>
+                    {' '}
+                    · Renews {new Date(organization.currentPeriodEnd).toLocaleDateString()}
+                  </span>
+                )}{' '}
+                · Hosted Stripe Checkout subscriptions.
               </p>
             </div>
           </div>
 
-          <div className="flex items-center gap-1 p-1 bg-[var(--bg)] border border-[var(--ink-faint)] rounded-lg">
-            <button
-              onClick={() => setBillingCycle('monthly')}
-              className={`px-3 py-1 text-xs rounded transition cursor-pointer ${
-                billingCycle === 'monthly' ? 'bg-white font-semibold shadow-sm' : 'text-slate-600'
-              }`}
-            >
-              Monthly
-            </button>
-            <button
-              onClick={() => setBillingCycle('annual')}
-              className={`px-3 py-1 text-xs rounded transition cursor-pointer ${
-                billingCycle === 'annual' ? 'bg-white font-semibold shadow-sm' : 'text-slate-600'
-              }`}
-            >
-              Annual (-20%)
-            </button>
+          <div className="flex flex-wrap items-center gap-2">
+            {canManage && organization.stripeSubscriptionId && (
+              <button
+                type="button"
+                disabled={syncingSubscription}
+                onClick={handleSyncSubscriptionClick}
+                className="px-3 py-1.5 rounded border border-[var(--ink-faint)] bg-[var(--bg)] hover:bg-white mono text-[10px] font-bold text-slate-700 inline-flex items-center gap-1.5 cursor-pointer"
+              >
+                <RefreshCw className={`w-3 h-3 ${syncingSubscription ? 'animate-spin' : ''}`} />
+                <span>{syncingSubscription ? 'Syncing...' : 'Sync Status'}</span>
+              </button>
+            )}
+
+            {canManage && organization.stripeCustomerId && !portalUrl && (
+              <button
+                type="button"
+                disabled={portalBusy}
+                onClick={handlePreparePortalClick}
+                className="px-3 py-1.5 rounded border border-[var(--ink-faint)] bg-[var(--bg)] hover:bg-white mono text-[10px] font-bold text-[var(--accent)] inline-flex items-center gap-1.5 cursor-pointer"
+              >
+                <ExternalLink className="w-3 h-3" />
+                <span>{portalBusy ? 'Preparing...' : 'Manage Billing'}</span>
+              </button>
+            )}
+
+            {portalUrl && (
+              <a
+                href={portalUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="px-3 py-1.5 rounded bg-[var(--accent)] text-white mono text-[10px] font-bold inline-flex items-center gap-1.5 hover:opacity-90"
+              >
+                <ExternalLink className="w-3 h-3" />
+                <span>Open Stripe Portal</span>
+              </a>
+            )}
+
+            <div className="flex items-center gap-1 p-1 bg-[var(--bg)] border border-[var(--ink-faint)] rounded-lg">
+              <button
+                type="button"
+                onClick={() => setBillingCycle('monthly')}
+                className={`px-3 py-1 text-xs rounded transition cursor-pointer ${
+                  billingCycle === 'monthly' ? 'bg-white font-semibold shadow-sm' : 'text-slate-600'
+                }`}
+              >
+                Monthly
+              </button>
+              <button
+                type="button"
+                onClick={() => setBillingCycle('annual')}
+                className={`px-3 py-1 text-xs rounded transition cursor-pointer ${
+                  billingCycle === 'annual' ? 'bg-white font-semibold shadow-sm' : 'text-slate-600'
+                }`}
+              >
+                Annual (-20%)
+              </button>
+            </div>
           </div>
         </div>
 
+        {stripeConfig && !stripeConfig.configured && (
+          <div className="p-3.5 bg-amber-50 border border-amber-200 rounded text-xs text-amber-900 flex items-start gap-2.5">
+            <Lock className="w-4 h-4 text-amber-700 shrink-0 mt-0.5" />
+            <div>
+              <strong className="font-semibold">Stripe Checkout configuration required:</strong> Add{' '}
+              <code className="mono bg-amber-100 px-1 rounded">STRIPE_SECRET_KEY</code> (and{' '}
+              <code className="mono bg-amber-100 px-1 rounded">STRIPE_WEBHOOK_SECRET</code> for automatic webhook renewals) in{' '}
+              <strong>Settings → Secrets</strong> to process live or test subscription payments.
+            </div>
+          </div>
+        )}
+
         <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
           {SAAS_PLANS_LIST.map((plan) => {
-            const isCurrent = organization.planId === plan.id && organization.billingCycle === billingCycle;
+            const isCurrentActive =
+              organization.planId === plan.id &&
+              organization.billingCycle === billingCycle &&
+              organization.subscriptionStatus === 'active' &&
+              Boolean(organization.stripeSubscriptionId);
             const price = billingCycle === 'annual' ? plan.annualPricePerMonth : plan.monthlyPrice;
+            const annualTotal = plan.annualPricePerMonth * 12;
+            const isBusy = checkoutBusyPlanId === plan.id;
+
             return (
               <div
                 key={plan.id}
@@ -396,13 +682,20 @@ export const WorkspaceBillingTab: React.FC<WorkspaceBillingTabProps> = ({
                   <div className="flex items-center justify-between">
                     <h3 className="serif text-2xl font-semibold text-slate-950">{plan.name}</h3>
                     {organization.planId === plan.id && (
-                      <span className="mono text-[10px] font-bold text-[var(--accent)]">ACTIVE</span>
+                      <span className="mono text-[10px] font-bold text-[var(--accent)]">
+                        {organization.stripeSubscriptionId ? 'SUBSCRIBED' : 'CURRENT TIER'}
+                      </span>
                     )}
                   </div>
                   <div className="serif text-4xl font-semibold text-slate-950 tabular-nums">
                     ${price}
                     <span className="sans text-xs font-normal text-slate-600"> / mo</span>
                   </div>
+                  {billingCycle === 'annual' && (
+                    <p className="mono text-[10px] text-slate-500">
+                      Billed ${annualTotal} annually via Stripe
+                    </p>
+                  )}
                   <div className="space-y-1.5 pt-2 border-t border-[var(--ink-faint)] text-xs text-slate-700">
                     {plan.features.slice(0, 4).map((f, idx) => (
                       <div key={idx} className="flex items-start gap-2">
@@ -414,15 +707,24 @@ export const WorkspaceBillingTab: React.FC<WorkspaceBillingTabProps> = ({
                 </div>
 
                 <button
-                  disabled={!canManage || isCurrent}
+                  type="button"
+                  disabled={!canManage || isCurrentActive || isBusy}
                   onClick={() => handlePlanChange(plan.id)}
                   className={
-                    isCurrent
+                    isCurrentActive
                       ? 'px-4 py-2 rounded-full bg-slate-200 text-slate-600 mono text-[11px] font-bold w-full cursor-default'
                       : 'accent-btn w-full justify-center'
                   }
                 >
-                  {isCurrent ? 'Current Plan' : canManage ? `Switch to ${plan.name}` : 'Owner Required'}
+                  {isBusy
+                    ? 'Creating Checkout...'
+                    : isCurrentActive
+                    ? 'Active Subscription'
+                    : !canManage
+                    ? 'Owner Required'
+                    : organization.stripeSubscriptionId
+                    ? `Switch to ${plan.name}`
+                    : `Subscribe to ${plan.name}`}
                 </button>
               </div>
             );
@@ -665,6 +967,55 @@ export const WorkspaceBillingTab: React.FC<WorkspaceBillingTabProps> = ({
         </form>
       </div>
 
+      {/* Data Hygiene & Workspace Reset */}
+      {canManage && onClearWorkspaceData && (
+        <div className="luxury-card p-8 bg-white border border-rose-200/80 flex flex-col sm:flex-row sm:items-center justify-between gap-6">
+          <div className="flex items-start gap-3 max-w-2xl">
+            <AlertTriangle className="w-5 h-5 text-rose-600 shrink-0 mt-0.5" />
+            <div className="space-y-1">
+              <h3 className="serif text-2xl font-semibold text-slate-950">
+                Reset Workspace & Clear All Cloud Data
+              </h3>
+              <p className="sans text-xs text-slate-600 leading-relaxed">
+                Permanently delete all projects, budget snapshots, and published client proposal links in this workspace, clear browser cache, and restore neutral white-label defaults for clean handoff.
+              </p>
+            </div>
+          </div>
+
+          <div className="shrink-0">
+            {confirmReset ? (
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  disabled={resetBusy}
+                  onClick={handleConfirmResetWorkspace}
+                  className="px-5 py-2.5 rounded-full bg-rose-600 hover:bg-rose-700 text-white mono text-xs font-bold transition cursor-pointer whitespace-nowrap"
+                >
+                  {resetBusy ? 'Resetting...' : 'Confirm Permanent Wipe'}
+                </button>
+                <button
+                  type="button"
+                  disabled={resetBusy}
+                  onClick={() => setConfirmReset(false)}
+                  className="px-4 py-2 text-xs text-slate-600 hover:text-slate-950 cursor-pointer"
+                >
+                  Cancel
+                </button>
+              </div>
+            ) : (
+              <button
+                type="button"
+                onClick={() => setConfirmReset(true)}
+                className="px-5 py-2.5 rounded-full border border-rose-300 text-rose-700 hover:bg-rose-50 mono text-xs font-bold transition inline-flex items-center gap-2 cursor-pointer whitespace-nowrap"
+              >
+                <RotateCcw className="w-3.5 h-3.5" />
+                <span>Clear All Workspace Data</span>
+              </button>
+            )}
+          </div>
+        </div>
+      )}
+
       {/* Create New Organization Modal */}
       {showCreateOrgModal && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 backdrop-blur-sm p-4">
@@ -713,6 +1064,16 @@ export const WorkspaceBillingTab: React.FC<WorkspaceBillingTabProps> = ({
             </div>
           </form>
         </div>
+      )}
+
+      {/* Stripe Checkout Modal (CheckoutElementsProvider or Hosted Link Fallback) */}
+      {checkoutModal && (
+        <StripeCheckoutModal
+          checkoutData={checkoutModal}
+          verifyingSession={verifyingSession}
+          onClose={() => setCheckoutModal(null)}
+          onVerifySession={handleVerifyCheckoutModal}
+        />
       )}
     </div>
   );

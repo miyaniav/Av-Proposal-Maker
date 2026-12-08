@@ -264,6 +264,24 @@ export const EquipmentTab: React.FC<EquipmentTabProps> = ({
               </tr>
             </thead>
             <tbody className="divide-y divide-[var(--ink-faint)] text-xs">
+              {filteredItems.length === 0 && (
+                <tr>
+                  <td colSpan={9} className="py-12 px-6 text-center">
+                    <p className="serif text-2xl text-slate-900 mb-1">No equipment items added yet</p>
+                    <p className="sans text-xs text-slate-500 mb-4">
+                      Add audio, video, lighting, or staging gear to model Rent vs. Buy vs. Owned margins.
+                    </p>
+                    <button
+                      type="button"
+                      onClick={() => handleAddItem()}
+                      className="accent-btn py-2 px-4 inline-flex"
+                    >
+                      <Plus className="w-3.5 h-3.5" />
+                      <span>Add First Equipment Item</span>
+                    </button>
+                  </td>
+                </tr>
+              )}
               {filteredItems.map((item) => {
                 const days = item.showDays || project.showDays || 1;
                 const qty = item.quantity || 1;

@@ -10,6 +10,7 @@ import {
   LogOut,
   LogIn,
   CreditCard,
+  Trash2,
 } from 'lucide-react';
 import { EventProject } from '../types/project';
 import { Organization } from '../types/saas';
@@ -21,6 +22,7 @@ interface HeaderProps {
   activeProjectId: string;
   onSelectProject: (id: string) => void;
   onNewProject: () => void;
+  onDeleteProject?: () => void;
   onOpenAIAdvisor: () => void;
   onPrintPreview: () => void;
   onExportJSON: () => void;
@@ -42,6 +44,7 @@ export const Header: React.FC<HeaderProps> = ({
   activeProjectId,
   onSelectProject,
   onNewProject,
+  onDeleteProject,
   onOpenAIAdvisor,
   onPrintPreview,
   onExportJSON,
@@ -57,6 +60,11 @@ export const Header: React.FC<HeaderProps> = ({
   onNavigateToWorkspace,
 }) => {
   const versionsCount = project.versions?.length || 0;
+  const [confirmDelete, setConfirmDelete] = React.useState(false);
+
+  React.useEffect(() => {
+    setConfirmDelete(false);
+  }, [activeProjectId]);
 
   return (
     <header className="no-print px-6 lg:px-8 py-4 border-b border-[var(--ink-faint)] flex flex-wrap items-center justify-between gap-4 bg-white/80 backdrop-blur-md sticky top-0 z-30">
@@ -75,7 +83,7 @@ export const Header: React.FC<HeaderProps> = ({
             ))}
           </select>
           <span className="hidden sm:inline mono text-[10px] text-[var(--ink-muted)]">
-            {project.city}, {project.state}
+            {project.city ? `${project.city}, ${project.state}` : project.state}
           </span>
         </div>
 
@@ -86,6 +94,40 @@ export const Header: React.FC<HeaderProps> = ({
         >
           <PlusCircle className="w-4 h-4" />
         </button>
+
+        {onDeleteProject && (
+          confirmDelete ? (
+            <div className="flex items-center gap-1 bg-rose-50 border border-rose-200 rounded px-2 py-0.5">
+              <button
+                type="button"
+                onClick={() => {
+                  setConfirmDelete(false);
+                  onDeleteProject();
+                }}
+                className="mono text-[10px] font-bold text-rose-700 hover:text-rose-900 cursor-pointer"
+              >
+                Delete
+              </button>
+              <span className="text-rose-300 text-[10px]">|</span>
+              <button
+                type="button"
+                onClick={() => setConfirmDelete(false)}
+                className="mono text-[10px] text-slate-500 hover:text-slate-800 cursor-pointer"
+              >
+                Cancel
+              </button>
+            </div>
+          ) : (
+            <button
+              type="button"
+              onClick={() => setConfirmDelete(true)}
+              title="Delete Current Project"
+              className="p-1.5 text-slate-400 hover:text-rose-600 hover:bg-rose-50 rounded transition cursor-pointer"
+            >
+              <Trash2 className="w-3.5 h-3.5" />
+            </button>
+          )
+        )}
 
         {/* Version Snapshots Quick Button */}
         <div className="flex items-center gap-1 pl-2 border-l border-[var(--ink-faint)]">

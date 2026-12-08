@@ -41,7 +41,7 @@ export const SaaSLandingView: React.FC<SaaSLandingViewProps> = ({
             href="#top"
             className="serif text-2xl font-bold tracking-tight text-slate-950 whitespace-nowrap shrink-0"
           >
-            In The Wind AV Studio
+            StageLedger Studio
           </a>
 
           <nav className="hidden md:flex items-center gap-8 text-sm font-medium text-slate-600">
@@ -277,7 +277,7 @@ export const SaaSLandingView: React.FC<SaaSLandingViewProps> = ({
               {!portraitImgError ? (
                 <img
                   src="/src/assets/images/founder_portrait_1796610873821.jpg"
-                  alt="Chris Windham, Senior Technical Producer"
+                  alt="Senior Technical Producer"
                   referrerPolicy="no-referrer"
                   onError={() => setPortraitImgError(true)}
                   className="w-full h-full object-cover"
@@ -299,8 +299,8 @@ export const SaaSLandingView: React.FC<SaaSLandingViewProps> = ({
             </blockquote>
             <div className="pt-4 border-t border-[var(--ink-faint)] flex flex-wrap items-center justify-between gap-4">
               <div>
-                <p className="sans text-sm font-semibold text-slate-950">Chris Windham</p>
-                <p className="sans text-xs text-slate-600">Managing Director, In The Wind AV · Orlando, FL</p>
+                <p className="sans text-sm font-semibold text-slate-950">Alex Mercer</p>
+                <p className="sans text-xs text-slate-600">Director of Live Production · Enterprise Touring Partner</p>
               </div>
               <div className="mono text-xs font-bold text-emerald-700 tabular-nums">
                 +6.4% Average Net Margin Recovered
@@ -406,14 +406,14 @@ export const SaaSLandingView: React.FC<SaaSLandingViewProps> = ({
       {/* Quiet Footer */}
       <footer className="border-t border-[var(--ink-faint)] bg-[var(--bg)] py-10">
         <div className="max-w-7xl mx-auto px-6 sm:px-10 flex flex-wrap items-center justify-between gap-4 text-xs text-slate-600">
-          <div className="serif text-lg font-semibold text-slate-950">In The Wind AV Studio</div>
+          <div className="serif text-lg font-semibold text-slate-950">StageLedger Studio</div>
           <div className="flex items-center gap-6">
             <a href="#capabilities" className="hover:text-slate-950">Capabilities</a>
             <a href="#pricing" className="hover:text-slate-950">Pricing</a>
             <button onClick={onEnterSandbox} className="hover:text-slate-950 cursor-pointer">Live Sandbox</button>
           </div>
           <p className="sans text-xs text-slate-500">
-            © 2026 In The Wind AV LLC · Multi-Tenant Production Platform
+            © 2026 StageLedger Studio · Multi-Tenant Production Platform
           </p>
         </div>
       </footer>

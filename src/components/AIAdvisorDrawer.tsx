@@ -39,18 +39,7 @@ export const AIAdvisorDrawer: React.FC<AIAdvisorDrawerProps> = ({
   const [copied, setCopied] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  React.useEffect(() => {
-    if (initialQuery && isAuthenticated) {
-      setQuery(initialQuery);
-      handleAskAI(initialQuery);
-    } else if (initialQuery) {
-      setQuery(initialQuery);
-    }
-  }, [initialQuery, isAuthenticated]);
-
-  if (!isOpen) return null;
-
-  const handleAskAI = async (textToAsk?: string) => {
+  const handleAskAI = React.useCallback(async (textToAsk?: string) => {
     const q = textToAsk || query;
     if (!q.trim()) return;
 
@@ -79,7 +68,14 @@ export const AIAdvisorDrawer: React.FC<AIAdvisorDrawerProps> = ({
         }),
       });
 
-      const data = await response.json();
+      const rawText = await response.text();
+      let data: any = {};
+      try {
+        data = rawText ? JSON.parse(rawText) : {};
+      } catch {
+        data = { error: rawText || 'Failed to parse AI advisor response.' };
+      }
+
       if (!response.ok) {
         throw new Error(data.error || 'Failed to get AI advisor response.');
       }
@@ -97,7 +93,18 @@ export const AIAdvisorDrawer: React.FC<AIAdvisorDrawerProps> = ({
     } finally {
       setIsLoading(false);
     }
-  };
+  }, [query, project, onAiConsumed]);
+
+  React.useEffect(() => {
+    if (isOpen && initialQuery && isAuthenticated) {
+      setQuery(initialQuery);
+      handleAskAI(initialQuery);
+    } else if (initialQuery) {
+      setQuery(initialQuery);
+    }
+  }, [isOpen, initialQuery, isAuthenticated]);
+
+  if (!isOpen) return null;
 
   const handleCopy = () => {
     if (!answer) return;

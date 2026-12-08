@@ -1,7 +1,7 @@
 # SaaS Security Specification & Threat Model (`security_spec.md`)
 
 ## 1. Data Invariants
-1. **User Isolation**: A `users/{userId}` document can only be read, created, or updated by the verified user matching `userId`, or an authorized platform Admin (`chris@inthewindav.com`).
+1. **User Isolation**: A `users/{userId}` document can only be read, created, or updated by the verified user matching `userId`, or an authorized platform Admin (`admins/{uid}`).
 2. **Organization Ownership & Membership**: An `organizations/{orgId}` document cannot exist without a verified `ownerId == request.auth.uid` on creation. Read and write access to child projects and snapshots requires active membership in `organizations/{orgId}/members/{request.auth.uid}` (Master Gate).
 3. **No Self-Assigned Roles**: Non-owners cannot create or promote their own `organizations/{orgId}/members/{uid}` role unless accepting a verified pending invite matching their `request.auth.token.email` (`email_verified == true`) and exact invited `role`.
 4. **Terminal Invite & Proposal Locking**: Once an `invites/{inviteId}` status becomes `accepted` or `revoked`, non-admin updates are rejected. Once a `sharedProposals/{shareId}` reaches `approved`, external client edits are locked.
