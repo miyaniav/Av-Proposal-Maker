@@ -176,6 +176,8 @@ export const StripeCheckoutModal: React.FC<StripeCheckoutModalProps> = ({
           </button>
         </div>
 
+        <p className="sans text-xs text-slate-600">Your subscription includes a 14-day free trial. You will not be charged until the trial ends. Cancel before then to avoid a subscription charge.</p>
+
         <div className="p-4 rounded bg-[var(--bg)] border border-[var(--ink-faint)] space-y-1 text-xs">
           <div className="flex justify-between">
             <span className="text-slate-600">Selected Tier</span>
@@ -191,8 +193,8 @@ export const StripeCheckoutModal: React.FC<StripeCheckoutModalProps> = ({
             <span className="text-slate-600">Subscription Price</span>
             <span className="font-semibold text-slate-950 tabular-nums">
               {checkoutData.cycle === 'annual'
-                ? `$${plan.annualPricePerMonth * 12} / year ($${plan.annualPricePerMonth}/mo)`
-                : `$${plan.monthlyPrice} / month`}
+                ? `${plan.annualPricePerMonth * 12} / year (${plan.annualPricePerMonth}/mo)`
+                : `${plan.monthlyPrice} / month`}
             </span>
           </div>
         </div>
