@@ -342,13 +342,14 @@ export const SaaSLandingView: React.FC<SaaSLandingViewProps> = ({
                     : 'text-slate-600 hover:text-slate-950'
                 }`}
               >
-                Annual (Save 20%)
+                Annual billing
               </button>
             </div>
           </div>
 
           <div className="grid grid-cols-1 md:grid-cols-3 gap-8">
             {SAAS_PLANS_LIST.map((plan) => {
+              const annualUnavailable = billingCycle === 'annual' && plan.annualAvailable === false;
               const price = billingCycle === 'annual' ? plan.annualPricePerMonth : plan.monthlyPrice;
               return (
                 <div
@@ -367,14 +368,14 @@ export const SaaSLandingView: React.FC<SaaSLandingViewProps> = ({
                       <h3 className="serif text-3xl font-semibold text-slate-950">{plan.name}</h3>
                     </div>
 
-                    <div className="flex items-baseline gap-1 pt-2 tabular-nums">
-                      <span className="serif text-5xl font-semibold text-slate-950">
-                        ${price}
-                      </span>
-                      <span className="sans text-xs text-slate-600">
-                        {price === 0 ? 'forever' : '/ month'}
-                      </span>
-                    </div>
+                    {annualUnavailable ? (
+                      <p className="sans text-sm font-semibold text-slate-500 pt-2">Annual billing unavailable</p>
+                    ) : (
+                      <div className="flex items-baseline gap-1 pt-2 tabular-nums">
+                        <span className="serif text-5xl font-semibold text-slate-950">${price}</span>
+                        <span className="sans text-xs text-slate-600">{price === 0 ? 'forever' : '/ month'}</span>
+                      </div>
+                    )}
                     <p className="sans text-xs text-slate-600 leading-relaxed">
                       {plan.description}
                     </p>
@@ -391,10 +392,10 @@ export const SaaSLandingView: React.FC<SaaSLandingViewProps> = ({
 
                   <button
                     onClick={onSignIn}
-                    disabled={isSigningIn}
+                    disabled={isSigningIn || annualUnavailable}
                     className={plan.highlighted ? 'accent-btn w-full justify-center' : 'accent-btn-dark w-full justify-center'}
                   >
-                    <span>{plan.monthlyPrice === 0 ? 'Start Free Workspace' : `Start ${plan.name} Trial`}</span>
+                    <span>{annualUnavailable ? 'Monthly billing only' : plan.monthlyPrice === 0 ? 'Start Free Workspace' : `Start ${plan.name} Trial`}</span>
                   </button>
                 </div>
               );
