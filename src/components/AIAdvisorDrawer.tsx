@@ -88,7 +88,6 @@ export const AIAdvisorDrawer: React.FC<AIAdvisorDrawerProps> = ({
         onAiConsumed();
       }
     } catch (err: any) {
-      console.error('Advisor error:', err);
       setError(err.message || 'AI advisor request failed.');
     } finally {
       setIsLoading(false);

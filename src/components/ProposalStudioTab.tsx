@@ -126,7 +126,6 @@ export const ProposalStudioTab: React.FC<ProposalStudioTabProps> = ({
         }
       }
     } catch (err: any) {
-      console.error('Error generating proposal:', err);
       setGenerationError(err.message || 'Generation failed.');
     } finally {
       setIsGenerating(false);

@@ -443,7 +443,10 @@ function getGeminiClient(): GoogleGenAI | null {
   });
 }
 
-function formatGeminiError(error: any, fallbackMessage: string): { status: number; message: string; isAuthError: boolean } {
+function formatGeminiError(
+  error: any,
+  fallbackMessage: string
+): { status: number; message: string; isAuthError: boolean; skipFallback: boolean } {
   const rawMessage = String(error?.message || error || '');
   const statusCode = Number(error?.status || error?.code || 0);
   const lower = rawMessage.toLowerCase();
@@ -463,6 +466,7 @@ function formatGeminiError(error: any, fallbackMessage: string): { status: numbe
       message:
         'Gemini API key is missing or invalid for this model. Please select or update your API key in Settings > Secrets.',
       isAuthError: true,
+      skipFallback: true,
     };
   }
 
@@ -472,6 +476,7 @@ function formatGeminiError(error: any, fallbackMessage: string): { status: numbe
       message:
         'Gemini API prepayment credits are depleted. Please update your project billing in AI Studio or select another key in Settings > Secrets.',
       isAuthError: false,
+      skipFallback: true,
     };
   }
 
@@ -481,6 +486,7 @@ function formatGeminiError(error: any, fallbackMessage: string): { status: numbe
       message:
         'Gemini API quota exceeded. Please check your billing-enabled API key in Settings > Secrets.',
       isAuthError: false,
+      skipFallback: false,
     };
   }
 
@@ -489,6 +495,7 @@ function formatGeminiError(error: any, fallbackMessage: string): { status: numbe
       status: 404,
       message: 'The configured Gemini model was not found or is unsupported.',
       isAuthError: false,
+      skipFallback: false,
     };
   }
 
@@ -496,6 +503,7 @@ function formatGeminiError(error: any, fallbackMessage: string): { status: numbe
     status: statusCode >= 400 && statusCode < 600 ? statusCode : 500,
     message: fallbackMessage,
     isAuthError: false,
+    skipFallback: false,
   };
 }
 
@@ -1060,10 +1068,9 @@ Format with elegant Markdown headings, clean bullet points, and realistic profes
         generatedText = response.text || '';
       } catch (argonError: any) {
         const formatted = formatGeminiError(argonError, 'Failed to generate proposal using AI service.');
-        if (formatted.isAuthError) {
+        if (formatted.skipFallback) {
           throw argonError;
         }
-        console.warn('gemini-4-argon call failed, falling back to gemini-4-hydrogen:', argonError?.message);
         usedModel = 'gemini-4-hydrogen';
         const response = await ai.models.generateContent({
           model: 'gemini-4-hydrogen',
@@ -1084,8 +1091,10 @@ Format with elegant Markdown headings, clean bullet points, and realistic profes
         modelUsed: usedModel,
       });
     } catch (error: any) {
-      console.error('Error generating proposal:', error);
       const formatted = formatGeminiError(error, 'Failed to generate proposal using AI service.');
+      if (formatted.status >= 500) {
+        console.error('Error generating proposal:', error);
+      }
       return res.status(formatted.status).json({
         error: formatted.message,
       });
@@ -1154,10 +1163,9 @@ Provide expert, production-tested recommendations.`;
         resultText = response.text || '';
       } catch (err: any) {
         const formatted = formatGeminiError(err, 'AI assist request failed.');
-        if (formatted.isAuthError) {
+        if (formatted.skipFallback) {
           throw err;
         }
-        console.warn('gemini-4-argon assist failed, fallback to gemini-4-hydrogen:', err?.message);
         modelUsed = 'gemini-4-hydrogen';
         const response = await ai.models.generateContent({
           model: 'gemini-4-hydrogen',
@@ -1178,8 +1186,10 @@ Provide expert, production-tested recommendations.`;
         modelUsed,
       });
     } catch (error: any) {
-      console.error('Error in AI assist:', error);
       const formatted = formatGeminiError(error, 'AI assist request failed.');
+      if (formatted.status >= 500) {
+        console.error('Error in AI assist:', error);
+      }
       return res.status(formatted.status).json({ error: formatted.message });
     }
   }
