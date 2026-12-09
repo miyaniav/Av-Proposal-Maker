@@ -100,7 +100,6 @@ export default function App() {
   const [currentUser, setCurrentUser] = useState<User | null>(null);
   const [isSigningIn, setIsSigningIn] = useState(false);
   const [authError, setAuthError] = useState<string | null>(null);
-  const [sandboxMode, setSandboxMode] = useState(false);
 
   // Multi-Tenant SaaS Organization State
   const [workspaceLoading, setWorkspaceLoading] = useState(false);
@@ -110,19 +109,13 @@ export default function App() {
   const [invites, setInvites] = useState<OrganizationInvite[]>([]);
   const [pendingUserInvites, setPendingUserInvites] = useState<OrganizationInvite[]>([]);
 
-  // Projects State (Cloud when authenticated, LocalStorage in sandbox)
+  // Projects State (Firestore-backed cloud workspace)
   const [projects, setProjects] = useState<EventProject[]>(() => {
     try {
       localStorage.removeItem(LEGACY_LOCAL_STORAGE_KEY);
-      const saved = localStorage.getItem(LOCAL_STORAGE_KEY);
-      if (saved) {
-        const parsed = JSON.parse(saved);
-        if (Array.isArray(parsed) && parsed.length > 0) {
-          return parsed;
-        }
-      }
-    } catch (e) {
-      console.warn('Failed to load projects from localStorage:', e);
+      localStorage.removeItem(LOCAL_STORAGE_KEY);
+    } catch {
+      // Ignore storage cleanup failures
     }
     return [createBlankProject()];
   });
@@ -168,7 +161,6 @@ export default function App() {
       setCurrentUser(user);
       setAuthReady(true);
       if (user) {
-        setSandboxMode(false);
         setAuthError(null);
       }
     });
@@ -229,16 +221,6 @@ export default function App() {
       active = false;
     };
   }, [authReady, uid]);
-
-  // Persist locally only when in sandbox mode
-  useEffect(() => {
-    if (currentUser || !sandboxMode) return;
-    try {
-      localStorage.setItem(LOCAL_STORAGE_KEY, JSON.stringify(projects));
-    } catch (e) {
-      console.warn('Failed to save sandbox projects:', e);
-    }
-  }, [projects, currentUser, sandboxMode]);
 
   useEffect(() => {
     return () => {
@@ -370,7 +352,6 @@ export default function App() {
     setMembers([]);
     setInvites([]);
     setPendingUserInvites([]);
-    setSandboxMode(false);
   };
 
   const handleSwitchOrg = async (orgId: string) => {
@@ -556,11 +537,6 @@ export default function App() {
       setProjects([res.starterProject]);
       setActiveProjectId(res.starterProject.id);
       setBannerMessage('All cloud projects, snapshots, shared portals, and branding have been reset.');
-    } else {
-      const fresh = createBlankProject();
-      setProjects([fresh]);
-      setActiveProjectId(fresh.id);
-      setBannerMessage('Sandbox workspace and browser storage have been cleared.');
     }
   };
 
@@ -948,12 +924,11 @@ export default function App() {
     );
   }
 
-  // 3. Public SaaS Landing & Pricing Gateway (when unauthenticated & not in sandbox)
-  if (!currentUser && !sandboxMode) {
+  // 3. Public SaaS Landing & Pricing Gateway (when unauthenticated)
+  if (!currentUser) {
     return (
       <SaaSLandingView
         onSignIn={handleSignIn}
-        onEnterSandbox={() => setSandboxMode(true)}
         isSigningIn={isSigningIn}
         authError={authError}
       />
@@ -1010,7 +985,7 @@ export default function App() {
                 {brandName}
               </h2>
               <p className="mono text-[10px] text-slate-500 tracking-wider">
-                {sandboxMode ? 'SANDBOX STUDIO' : `${organization?.planId?.toUpperCase() || 'PRO'} WORKSPACE`}
+                {`${organization?.planId?.toUpperCase() || 'PRO'} WORKSPACE`}
               </p>
             </div>
             {mobileSidebarOpen && (
@@ -1129,7 +1104,7 @@ export default function App() {
           onImportJSON={handleImportJSON}
           onOpenSaveModal={() => setShowSaveSnapshotModal(true)}
           onNavigateToVersions={() => setActiveTab('versions')}
-          isSandbox={sandboxMode || !currentUser}
+          isSandbox={false}
           organization={organization}
           userEmail={currentUser?.email}
           onSignIn={handleSignIn}
@@ -1222,7 +1197,7 @@ export default function App() {
 
           {activeTab === 'workspace' && (
             <WorkspaceBillingTab
-              isSandbox={sandboxMode || !currentUser}
+              isSandbox={false}
               organization={organization}
               memberships={memberships}
               members={members}
@@ -1258,18 +1233,9 @@ export default function App() {
             Pre-Tax Subtotal: {formatCurrency(currentProject.financialSummary.subtotalBeforeTax)} · Direct Cost: {formatCurrency(currentProject.financialSummary.totalDirectCosts)}
           </div>
           <div className="mono text-[11px] text-[var(--ink-muted)] flex items-center gap-3">
-            {sandboxMode ? (
-              <button
-                onClick={handleSignIn}
-                className="text-[var(--accent)] font-bold hover:underline cursor-pointer"
-              >
-                Sandbox Local · Sign in to Save to Cloud
-              </button>
-            ) : (
-              <span>
-                {syncState === 'saving' ? 'Saving to Cloud...' : syncState === 'saved' ? 'Cloud Synced' : `${brandName}`}
-              </span>
-            )}
+            <span>
+              {syncState === 'saving' ? 'Saving to Cloud...' : syncState === 'saved' ? 'Cloud Synced' : `${brandName}`}
+            </span>
           </div>
         </footer>
       </div>

@@ -108,9 +108,21 @@ export const WorkspaceBillingTab: React.FC<WorkspaceBillingTabProps> = ({
   const [stripeConfig, setStripeConfig] = useState<{
     configured: boolean;
     mode: 'live' | 'test' | 'unconfigured';
+    secretKeyMode?: string;
+    publishableKeyMode?: string;
+    keyModeMismatch?: boolean;
     publishableKey: string;
     customCheckoutEnabled: boolean;
     webhookConfigured: boolean;
+    stripeApiReachable?: boolean;
+    stripeApiError?: string | null;
+    configuredPrices?: {
+      starterMonthly: boolean;
+      proMonthly: boolean;
+      proAnnual: boolean;
+      enterpriseMonthly: boolean;
+      enterpriseAnnual: boolean;
+    };
   } | null>(null);
   const [checkoutBusyPlanId, setCheckoutBusyPlanId] = useState<PlanId | null>(null);
   const [checkoutModal, setCheckoutModal] = useState<StripeCheckoutModalData | null>(null);
@@ -152,9 +164,15 @@ export const WorkspaceBillingTab: React.FC<WorkspaceBillingTabProps> = ({
           setStripeConfig({
             configured: Boolean(data.configured),
             mode: data.mode || 'unconfigured',
+            secretKeyMode: data.secretKeyMode,
+            publishableKeyMode: data.publishableKeyMode,
+            keyModeMismatch: Boolean(data.keyModeMismatch),
             publishableKey: String(data.publishableKey || ''),
             customCheckoutEnabled: Boolean(data.customCheckoutEnabled),
             webhookConfigured: Boolean(data.webhookConfigured),
+            stripeApiReachable: Boolean(data.stripeApiReachable),
+            stripeApiError: data.stripeApiError || null,
+            configuredPrices: data.configuredPrices,
           });
         }
       })
@@ -199,13 +217,13 @@ export const WorkspaceBillingTab: React.FC<WorkspaceBillingTabProps> = ({
         <div className="luxury-card p-10 space-y-6 bg-white">
           <div className="space-y-2 max-w-2xl">
             <span className="mono text-xs font-bold text-[var(--accent)]">
-              SANDBOX MODE ACTIVE
+              CLOUD WORKSPACE REQUIRED
             </span>
             <h2 className="serif text-3xl font-semibold text-slate-950">
-              Sign in with Google to activate your multi-tenant cloud studio.
+              Connect your Google workspace account to manage teams and billing.
             </h2>
             <p className="sans text-sm text-slate-600 leading-relaxed">
-              Your calculations currently run in browser sandbox mode. Sign in to persist projects in Firestore across devices, invite estimators and producers with role-based permissions, publish white-label client proposal portals, and manage your subscription plan.
+              Sign in with Google to initialize your multi-tenant Firestore organization, invite estimators and producers with role-based permissions, publish white-label client proposal portals, and manage your Stripe subscription plan.
             </p>
           </div>
 
@@ -221,10 +239,10 @@ export const WorkspaceBillingTab: React.FC<WorkspaceBillingTabProps> = ({
               <AlertTriangle className="w-5 h-5 text-rose-600 shrink-0 mt-0.5" />
               <div className="space-y-1">
                 <h3 className="serif text-2xl font-semibold text-slate-950">
-                  Clear Sandbox Browser Data
+                  Reset Local Workspace Cache
                 </h3>
                 <p className="sans text-xs text-slate-600 leading-relaxed">
-                  Remove all locally cached projects and reset the sandbox to a single blank event canvas.
+                  Clear locally cached browser state before reconnecting to your cloud studio.
                 </p>
               </div>
             </div>
@@ -243,7 +261,7 @@ export const WorkspaceBillingTab: React.FC<WorkspaceBillingTabProps> = ({
                   onClick={handleConfirmResetWorkspace}
                   className="px-5 py-2 rounded-full bg-rose-600 hover:bg-rose-700 text-white mono text-xs font-bold transition cursor-pointer"
                 >
-                  {resetBusy ? 'Clearing...' : 'Confirm Clear Local Data'}
+                  {resetBusy ? 'Clearing...' : 'Confirm Clear Local Cache'}
                 </button>
                 <button
                   type="button"
@@ -261,7 +279,7 @@ export const WorkspaceBillingTab: React.FC<WorkspaceBillingTabProps> = ({
                 className="px-5 py-2.5 rounded-full border border-rose-300 text-rose-700 hover:bg-rose-50 mono text-xs font-bold transition inline-flex items-center gap-2 cursor-pointer"
               >
                 <RotateCcw className="w-3.5 h-3.5" />
-                <span>Clear Sandbox Data</span>
+                <span>Clear Local Cache</span>
               </button>
             )}
           </div>
@@ -327,7 +345,8 @@ export const WorkspaceBillingTab: React.FC<WorkspaceBillingTabProps> = ({
     setCheckoutBusyPlanId(planId);
     try {
       const preferredMode: 'elements' | 'hosted' =
-        stripeConfig?.publishableKey || import.meta.env.VITE_STRIPE_PUBLISHABLE_KEY
+        stripeConfig?.customCheckoutEnabled &&
+        (stripeConfig?.publishableKey || import.meta.env.VITE_STRIPE_PUBLISHABLE_KEY)
           ? 'elements'
           : 'hosted';
       const session = await onStartStripeCheckout(planId, billingCycle, preferredMode);
@@ -658,6 +677,29 @@ export const WorkspaceBillingTab: React.FC<WorkspaceBillingTabProps> = ({
           </div>
         )}
 
+        {stripeConfig && stripeConfig.configured && (stripeConfig.keyModeMismatch || stripeConfig.stripeApiError) && (
+          <div className="p-3.5 bg-rose-50 border border-rose-200 rounded text-xs text-rose-900 flex items-start gap-2.5">
+            <AlertTriangle className="w-4 h-4 text-rose-700 shrink-0 mt-0.5" />
+            <div className="space-y-1">
+              {stripeConfig.keyModeMismatch && (
+                <div>
+                  <strong className="font-semibold">Stripe key mode mismatch:</strong>{' '}
+                  <code className="mono bg-rose-100 px-1 rounded">STRIPE_SECRET_KEY</code> is in{' '}
+                  <strong>{stripeConfig.secretKeyMode}</strong> mode while{' '}
+                  <code className="mono bg-rose-100 px-1 rounded">STRIPE_PUBLISHABLE_KEY</code> is in{' '}
+                  <strong>{stripeConfig.publishableKeyMode}</strong> mode. Both keys must match (both{' '}
+                  <code className="mono">live</code> or both <code className="mono">test</code>) for Checkout Elements to work.
+                </div>
+              )}
+              {stripeConfig.stripeApiError && (
+                <div>
+                  <strong className="font-semibold">Stripe API error:</strong> {stripeConfig.stripeApiError}
+                </div>
+              )}
+            </div>
+          </div>
+        )}
+
         <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
           {SAAS_PLANS_LIST.map((plan) => {
             const isCurrentActive =
@@ -689,12 +731,12 @@ export const WorkspaceBillingTab: React.FC<WorkspaceBillingTabProps> = ({
                     )}
                   </div>
                   <div className="serif text-4xl font-semibold text-slate-950 tabular-nums">
-                    {annualUnavailable ? 'Not available' : `${price}`}
+                    {annualUnavailable ? 'Not available' : `$${price}`}
                     {!annualUnavailable && <span className="sans text-xs font-normal text-slate-600"> / mo</span>}
                   </div>
                   {billingCycle === 'annual' && (
                     <p className="mono text-[10px] text-slate-500">
-                      {annualUnavailable ? 'Annual billing is not available for this tier.' : `Billed ${annualTotal} annually via Stripe`}
+                      {annualUnavailable ? 'Annual billing is not available for this tier.' : `Billed $${annualTotal} annually via Stripe`}
                     </p>
                   )}
                   <div className="space-y-1.5 pt-2 border-t border-[var(--ink-faint)] text-xs text-slate-700">

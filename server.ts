@@ -1,4 +1,5 @@
 import express, { Request, Response, NextFunction } from 'express';
+import http from 'http';
 import path from 'path';
 import fs from 'fs';
 import { fileURLToPath } from 'url';
@@ -509,24 +510,69 @@ app.get('/api/health', (_req: Request, res: Response) => {
   });
 });
 
-// Public Stripe Configuration Capabilities Endpoint
-app.get('/api/stripe/config', (_req: Request, res: Response) => {
+// Public Stripe Configuration & Readiness Endpoint
+app.get('/api/stripe/config', async (_req: Request, res: Response) => {
   const secretKey = process.env.STRIPE_SECRET_KEY?.trim() || '';
   const publishableKey =
     process.env.STRIPE_PUBLISHABLE_KEY?.trim() ||
     process.env.VITE_STRIPE_PUBLISHABLE_KEY?.trim() ||
     '';
-  const mode = !secretKey
+
+  const secretKeyMode = !secretKey
     ? 'unconfigured'
-    : secretKey.startsWith('sk_live_')
+    : secretKey.startsWith('sk_live_') || secretKey.startsWith('rk_live_')
     ? 'live'
-    : 'test';
+    : secretKey.startsWith('sk_test_') || secretKey.startsWith('rk_test_')
+    ? 'test'
+    : 'invalid';
+
+  const publishableKeyMode = !publishableKey
+    ? 'unconfigured'
+    : publishableKey.startsWith('pk_live_')
+    ? 'live'
+    : publishableKey.startsWith('pk_test_')
+    ? 'test'
+    : 'invalid';
+
+  const keyModeMismatch =
+    (secretKeyMode === 'live' && publishableKeyMode === 'test') ||
+    (secretKeyMode === 'test' && publishableKeyMode === 'live');
+
+  const configuredPrices = {
+    starterMonthly: Boolean(getConfiguredStripePriceId('starter', 'monthly')),
+    proMonthly: Boolean(getConfiguredStripePriceId('pro', 'monthly')),
+    proAnnual: Boolean(getConfiguredStripePriceId('pro', 'annual')),
+    enterpriseMonthly: Boolean(getConfiguredStripePriceId('enterprise', 'monthly')),
+    enterpriseAnnual: Boolean(getConfiguredStripePriceId('enterprise', 'annual')),
+  };
+
+  let stripeApiReachable = false;
+  let stripeApiError: string | null = null;
+  const stripe = getStripeClient();
+  if (stripe) {
+    try {
+      await stripe.prices.list({ limit: 1 });
+      stripeApiReachable = true;
+    } catch (err: any) {
+      stripeApiError = err?.message || 'Stripe API authentication failed.';
+    }
+  }
+
+  const mode =
+    secretKeyMode === 'live' || secretKeyMode === 'test' ? secretKeyMode : 'unconfigured';
+
   res.json({
     configured: Boolean(secretKey),
     mode,
+    secretKeyMode,
+    publishableKeyMode,
+    keyModeMismatch,
     publishableKey,
-    customCheckoutEnabled: Boolean(secretKey && publishableKey),
+    customCheckoutEnabled: Boolean(secretKey && publishableKey && !keyModeMismatch),
     webhookConfigured: Boolean(process.env.STRIPE_WEBHOOK_SECRET?.trim()),
+    configuredPrices,
+    stripeApiReachable,
+    stripeApiError,
     plans: SERVER_PLANS,
   });
 });
@@ -906,17 +952,6 @@ app.post(
   }
 );
 
-// Public SaaS Healthcheck Endpoint
-app.get('/api/health', (_req: Request, res: Response) => {
-  res.json({
-    status: 'ok',
-    service: 'event-production-studio-saas',
-    authConfigured: Boolean(adminApp),
-    stripeConfigured: Boolean(process.env.STRIPE_SECRET_KEY?.trim()),
-    timestamp: new Date().toISOString(),
-  });
-});
-
 // AI Proposal Generation Endpoint using Thinking Mode with gemini-4-argon
 app.post(
   '/api/generate-proposal',
@@ -1152,10 +1187,18 @@ Provide expert, production-tested recommendations.`;
 
 // Setup Vite Dev Server or Production Static Serving
 async function startServer() {
+  const httpServer = http.createServer(app);
+
   if (!isProd) {
+    // Ensure Vite config disables HMR reloads in Cloud Run preview iframe
+    process.env.DISABLE_HMR = process.env.DISABLE_HMR || 'true';
     const { createServer: createViteServer } = await import('vite');
     const viteReady = createViteServer({
-      server: { middlewareMode: true, hmr: false },
+      server: {
+        middlewareMode: true,
+        hmr: false,
+        ws: { server: httpServer },
+      },
       appType: 'spa',
     }).then((vite) => vite.middlewares);
 
@@ -1179,7 +1222,7 @@ async function startServer() {
     });
   }
 
-  app.listen(PORT, '0.0.0.0', () => {
+  httpServer.listen(PORT, '0.0.0.0', () => {
     console.log(`Production AV SaaS server running on port ${PORT} [${isProd ? 'production' : 'development'}]`);
   });
 }

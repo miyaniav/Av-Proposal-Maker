@@ -1,6 +1,5 @@
 import React, { useState } from 'react';
 import {
-  ArrowRight,
   Check,
   Shield,
   Layers,
@@ -12,10 +11,12 @@ import {
 } from 'lucide-react';
 import { SAAS_PLANS_LIST } from '../data/plans';
 import { BillingCycle, PlanId } from '../types/saas';
+import heroProductionStageImg from '../assets/images/hero_production_stage_1796610872985.jpg';
+import consoleDetailImg from '../assets/images/saas_console_detail_1796610872795.jpg';
+import founderPortraitImg from '../assets/images/founder_portrait_1796610873821.jpg';
 
 interface SaaSLandingViewProps {
   onSignIn: () => void;
-  onEnterSandbox: () => void;
   isSigningIn: boolean;
   authError?: string | null;
   selectedPlanIntent?: (planId: PlanId, cycle: BillingCycle) => void;
@@ -23,7 +24,6 @@ interface SaaSLandingViewProps {
 
 export const SaaSLandingView: React.FC<SaaSLandingViewProps> = ({
   onSignIn,
-  onEnterSandbox,
   isSigningIn,
   authError,
 }) => {
@@ -104,14 +104,6 @@ export const SaaSLandingView: React.FC<SaaSLandingViewProps> = ({
                   <LogIn className="w-4 h-4" />
                   <span>{isSigningIn ? 'Opening Workspace...' : 'Start 14-Day Cloud Trial'}</span>
                 </button>
-
-                <button
-                  onClick={onEnterSandbox}
-                  className="px-6 py-3 rounded-full border border-slate-300 bg-white hover:bg-slate-50 text-slate-900 mono text-xs font-bold transition whitespace-nowrap shrink-0 flex items-center gap-2 cursor-pointer"
-                >
-                  <span>Try Live Sandbox</span>
-                  <ArrowRight className="w-3.5 h-3.5" />
-                </button>
               </div>
 
               <div className="flex flex-wrap items-center gap-3 text-xs text-slate-500 pt-2">
@@ -128,7 +120,7 @@ export const SaaSLandingView: React.FC<SaaSLandingViewProps> = ({
             <div className="h-full min-h-[360px] rounded-md overflow-hidden border border-[var(--ink-faint)] bg-slate-900 shadow-sm relative">
               {!heroImgError ? (
                 <img
-                  src="/src/assets/images/hero_production_stage_1796610872985.jpg"
+                  src={heroProductionStageImg}
                   alt="Corporate general session auditorium with LED wall and front-of-house engineering console"
                   referrerPolicy="no-referrer"
                   onError={() => setHeroImgError(true)}
@@ -210,7 +202,7 @@ export const SaaSLandingView: React.FC<SaaSLandingViewProps> = ({
               <div className="h-64 rounded overflow-hidden border border-[var(--ink-faint)] bg-slate-900">
                 {!consoleImgError ? (
                   <img
-                    src="/src/assets/images/saas_console_detail_1796610872795.jpg"
+                    src={consoleDetailImg}
                     alt="Precision digital audio mixing console and 4K video switcher"
                     referrerPolicy="no-referrer"
                     onError={() => setConsoleImgError(true)}
@@ -276,7 +268,7 @@ export const SaaSLandingView: React.FC<SaaSLandingViewProps> = ({
             <div className="aspect-square rounded-md overflow-hidden border border-[var(--ink-faint)] bg-white">
               {!portraitImgError ? (
                 <img
-                  src="/src/assets/images/founder_portrait_1796610873821.jpg"
+                  src={founderPortraitImg}
                   alt="Senior Technical Producer"
                   referrerPolicy="no-referrer"
                   onError={() => setPortraitImgError(true)}
@@ -411,7 +403,6 @@ export const SaaSLandingView: React.FC<SaaSLandingViewProps> = ({
           <div className="flex items-center gap-6">
             <a href="#capabilities" className="hover:text-slate-950">Capabilities</a>
             <a href="#pricing" className="hover:text-slate-950">Pricing</a>
-            <button onClick={onEnterSandbox} className="hover:text-slate-950 cursor-pointer">Live Sandbox</button>
           </div>
           <p className="sans text-xs text-slate-500">
             © 2026 StageLedger Studio · Multi-Tenant Production Platform
