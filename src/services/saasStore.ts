@@ -32,7 +32,13 @@ import {
   UserMembership,
   UserProfile,
 } from '../types/saas';
-import { CompanyInfo, EventProject, ProjectSnapshot } from '../types/project';
+import {
+  CompanyInfo,
+  EquipmentBundle,
+  EquipmentBundleCategory,
+  EventProject,
+  ProjectSnapshot,
+} from '../types/project';
 import { DEFAULT_COMPANY_INFO, createBlankProject } from '../data/presets';
 import { SAAS_PLANS } from '../data/plans';
 
@@ -337,6 +343,7 @@ export async function loadOrganizationWorkspace(orgId: string): Promise<{
   projects: EventProject[];
   members: OrganizationMember[];
   invites: OrganizationInvite[];
+  equipmentBundles: EquipmentBundle[];
 }> {
   const cleanOrgId = safeId(orgId);
   let organization: Organization;
@@ -422,7 +429,31 @@ export async function loadOrganizationWorkspace(orgId: string): Promise<{
     handleFirestoreError(err, OperationType.LIST, `organizations/${cleanOrgId}/invites`);
   }
 
-  return { organization, projects, members, invites };
+  let equipmentBundles: EquipmentBundle[] = [];
+  try {
+    const bSnap = await getDocs(
+      query(collection(db, 'organizations', cleanOrgId, 'equipmentBundles'), limit(50))
+    );
+    equipmentBundles = bSnap.docs.map((d) => {
+      const bData = d.data() as any;
+      return {
+        ...bData,
+        isBuiltIn: false,
+        createdAt:
+          bData.createdAt instanceof Timestamp
+            ? bData.createdAt.toDate().toISOString()
+            : bData.createdAt,
+        updatedAt:
+          bData.updatedAt instanceof Timestamp
+            ? bData.updatedAt.toDate().toISOString()
+            : bData.updatedAt,
+      } as EquipmentBundle;
+    });
+  } catch (err) {
+    handleFirestoreError(err, OperationType.LIST, `organizations/${cleanOrgId}/equipmentBundles`);
+  }
+
+  return { organization, projects, members, invites, equipmentBundles };
 }
 
 export async function createProjectInCloud(
@@ -538,6 +569,13 @@ export async function clearOrganizationWorkspaceData(
         ref: pDoc.ref,
         shareId: typeof pData.shareId === 'string' ? pData.shareId : undefined,
       });
+    }
+
+    const bundlesRes = await getDocs(
+      query(collection(db, 'organizations', cleanOrgId, 'equipmentBundles'), limit(100))
+    );
+    for (const bDoc of bundlesRes.docs) {
+      refsToDelete.push({ ref: bDoc.ref });
     }
 
     // Delete in batches of <= 400
@@ -994,5 +1032,112 @@ export async function submitClientProposalDecision(
     });
   } catch (err) {
     handleFirestoreError(err, OperationType.UPDATE, `sharedProposals/${cleanShareId}`);
+  }
+}
+
+const VALID_BUNDLE_CATEGORIES: EquipmentBundleCategory[] = [
+  'audio',
+  'video',
+  'lighting',
+  'staging',
+  'rigging',
+  'power',
+  'comms',
+  'misc',
+  'mixed',
+];
+
+export async function saveEquipmentBundleInCloud(
+  orgId: string,
+  bundle: EquipmentBundle,
+  uid: string,
+  isNew: boolean
+): Promise<EquipmentBundle> {
+  const cleanOrgId = safeId(orgId);
+  const cleanBundleId = safeId(bundle.id);
+  const cleanUid = safeId(uid);
+  const cleanCategory: EquipmentBundleCategory = VALID_BUNDLE_CATEGORIES.includes(bundle.category)
+    ? bundle.category
+    : 'mixed';
+  const cleanName = clampStr(bundle.name.trim(), 140, 'Custom Equipment Bundle') || 'Custom Equipment Bundle';
+  const cleanDesc = clampStr(bundle.description || '', 400);
+  const cleanDiscount = Math.max(0, Math.min(100, Number(bundle.packageDiscountPercent) || 0));
+  const cleanItems = (bundle.items || []).slice(0, 60).map((item: any) => {
+    const { id: _ignored, ...rest } = item;
+    return {
+      ...rest,
+      name: clampStr(rest.name, 140, 'Equipment Item'),
+      description: clampStr(rest.description || '', 250),
+      quantity: Math.max(1, Math.round(Number(rest.quantity) || 1)),
+      showDays: Math.max(1, Math.round(Number(rest.showDays) || 1)),
+      clientDailyRate: Math.max(0, Number(rest.clientDailyRate) || 0),
+      clientPackageDiscountPercent: cleanDiscount,
+    };
+  });
+
+  if (cleanItems.length === 0) {
+    throw new Error('A bundle must include at least one equipment item.');
+  }
+
+  const ref = doc(db, 'organizations', cleanOrgId, 'equipmentBundles', cleanBundleId);
+  const path = `organizations/${cleanOrgId}/equipmentBundles/${cleanBundleId}`;
+
+  try {
+    if (isNew) {
+      await setDoc(ref, {
+        id: cleanBundleId,
+        orgId: cleanOrgId,
+        name: cleanName,
+        category: cleanCategory,
+        description: cleanDesc,
+        packageDiscountPercent: cleanDiscount,
+        items: cleanItems,
+        createdBy: cleanUid,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    } else {
+      await updateDoc(ref, {
+        name: cleanName,
+        category: cleanCategory,
+        description: cleanDesc,
+        packageDiscountPercent: cleanDiscount,
+        items: cleanItems,
+        updatedAt: serverTimestamp(),
+      });
+    }
+  } catch (err) {
+    handleFirestoreError(err, isNew ? OperationType.CREATE : OperationType.UPDATE, path);
+  }
+
+  return {
+    id: cleanBundleId,
+    orgId: cleanOrgId,
+    name: cleanName,
+    category: cleanCategory,
+    description: cleanDesc,
+    packageDiscountPercent: cleanDiscount,
+    items: cleanItems,
+    isBuiltIn: false,
+    createdBy: bundle.createdBy || cleanUid,
+    createdAt: bundle.createdAt || new Date().toISOString(),
+    updatedAt: new Date().toISOString(),
+  };
+}
+
+export async function deleteEquipmentBundleInCloud(
+  orgId: string,
+  bundleId: string
+): Promise<void> {
+  const cleanOrgId = safeId(orgId);
+  const cleanBundleId = safeId(bundleId);
+  try {
+    await deleteDoc(doc(db, 'organizations', cleanOrgId, 'equipmentBundles', cleanBundleId));
+  } catch (err) {
+    handleFirestoreError(
+      err,
+      OperationType.DELETE,
+      `organizations/${cleanOrgId}/equipmentBundles/${cleanBundleId}`
+    );
   }
 }

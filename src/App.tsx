@@ -19,7 +19,7 @@ import {
   Building2,
 } from 'lucide-react';
 import { User, onAuthStateChanged, signInWithPopup, signOut } from 'firebase/auth';
-import { EventProject, ProjectSnapshot, CompanyInfo } from './types/project';
+import { EquipmentBundle, EventProject, ProjectSnapshot, CompanyInfo } from './types/project';
 import {
   BillingCycle,
   Organization,
@@ -39,6 +39,7 @@ import {
   clearOrganizationWorkspaceData,
   createNewOrganization,
   createProjectInCloud,
+  deleteEquipmentBundleInCloud,
   deleteProjectInCloud,
   ensureUserAndWorkspaces,
   incrementOrganizationAiUsage,
@@ -47,6 +48,7 @@ import {
   publishClientProposalPortal,
   removeOrgMember,
   revokeOrgInvite,
+  saveEquipmentBundleInCloud,
   saveSnapshotInCloud,
   setActiveOrganizationForUser,
   updateOrganizationBranding,
@@ -108,6 +110,7 @@ export default function App() {
   const [members, setMembers] = useState<OrganizationMember[]>([]);
   const [invites, setInvites] = useState<OrganizationInvite[]>([]);
   const [pendingUserInvites, setPendingUserInvites] = useState<OrganizationInvite[]>([]);
+  const [customBundles, setCustomBundles] = useState<EquipmentBundle[]>([]);
 
   // Projects State (Firestore-backed cloud workspace)
   const [projects, setProjects] = useState<EventProject[]>(() => {
@@ -194,6 +197,7 @@ export default function App() {
           setOrganization(ws.organization);
           setMembers(ws.members);
           setInvites(ws.invites);
+          setCustomBundles(ws.equipmentBundles);
           if (ws.projects.length > 0) {
             setProjects(ws.projects);
             setActiveProjectId(ws.projects[0].id);
@@ -363,6 +367,7 @@ export default function App() {
       setOrganization(ws.organization);
       setMembers(ws.members);
       setInvites(ws.invites);
+      setCustomBundles(ws.equipmentBundles);
       if (ws.projects.length > 0) {
         setProjects(ws.projects);
         setActiveProjectId(ws.projects[0].id);
@@ -536,7 +541,8 @@ export default function App() {
       );
       setProjects([res.starterProject]);
       setActiveProjectId(res.starterProject.id);
-      setBannerMessage('All cloud projects, snapshots, shared portals, and branding have been reset.');
+      setCustomBundles([]);
+      setBannerMessage('All cloud projects, snapshots, bundles, shared portals, and branding have been reset.');
     }
   };
 
@@ -896,6 +902,21 @@ export default function App() {
     setMembers((prev) => prev.filter((m) => m.uid !== memberId));
   };
 
+  const handleSaveEquipmentBundle = async (bundle: EquipmentBundle, isNew: boolean) => {
+    if (!organization || !currentUser || isReadOnlyRole) return;
+    const saved = await saveEquipmentBundleInCloud(organization.id, bundle, currentUser.uid, isNew);
+    setCustomBundles((prev) => {
+      const exists = prev.some((b) => b.id === saved.id);
+      return exists ? prev.map((b) => (b.id === saved.id ? saved : b)) : [saved, ...prev];
+    });
+  };
+
+  const handleDeleteEquipmentBundle = async (bundleId: string) => {
+    if (!organization || isReadOnlyRole) return;
+    await deleteEquipmentBundleInCloud(organization.id, bundleId);
+    setCustomBundles((prev) => prev.filter((b) => b.id !== bundleId));
+  };
+
   // 1. Client Portal Standalone View
   if (sharedProposalId) {
     return (
@@ -1139,6 +1160,10 @@ export default function App() {
               project={currentProject}
               onChange={handleUpdateProject}
               onOpenAdvisor={handleOpenAdvisorWithQuery}
+              customBundles={customBundles}
+              onSaveBundle={handleSaveEquipmentBundle}
+              onDeleteBundle={handleDeleteEquipmentBundle}
+              isReadOnly={isReadOnlyRole}
             />
           )}
 

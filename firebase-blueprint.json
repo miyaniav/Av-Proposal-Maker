@@ -602,6 +602,68 @@
         "createdAt",
         "updatedAt"
       ]
+    },
+    "EquipmentBundleDoc": {
+      "title": "EquipmentBundleDoc",
+      "description": "Reusable organization equipment bundle/package template for event quoting.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "orgId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 140
+        },
+        "category": {
+          "type": "string",
+          "enum": ["audio", "video", "lighting", "staging", "rigging", "power", "comms", "misc", "mixed"]
+        },
+        "description": {
+          "type": "string",
+          "maxLength": 400
+        },
+        "packageDiscountPercent": {
+          "type": "number"
+        },
+        "items": {
+          "type": "array"
+        },
+        "createdBy": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "id",
+        "orgId",
+        "name",
+        "category",
+        "packageDiscountPercent",
+        "items",
+        "createdBy",
+        "createdAt",
+        "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -632,6 +694,10 @@
     "/organizations/{orgId}/projects/{projectId}/snapshots/{snapshotId}": {
       "schema": { "$ref": "#/entities/ProjectSnapshotDoc" },
       "description": "Frozen budget iteration snapshots."
+    },
+    "/organizations/{orgId}/equipmentBundles/{bundleId}": {
+      "schema": { "$ref": "#/entities/EquipmentBundleDoc" },
+      "description": "Custom reusable organization equipment bundles and packages."
     },
     "/sharedProposals/{shareId}": {
       "schema": { "$ref": "#/entities/SharedProposalDoc" },

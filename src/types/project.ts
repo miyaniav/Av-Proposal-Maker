@@ -39,6 +39,22 @@ export interface EquipmentItem {
   clientPackageDiscountPercent: number; // discount on equipment package (e.g. 10%)
 }
 
+export type EquipmentBundleCategory = EquipmentCategory | 'mixed';
+
+export interface EquipmentBundle {
+  id: string;
+  orgId?: string;
+  name: string;
+  category: EquipmentBundleCategory;
+  description: string;
+  packageDiscountPercent: number;
+  items: Array<Omit<EquipmentItem, 'id'>>;
+  isBuiltIn?: boolean;
+  createdBy?: string;
+  createdAt?: string;
+  updatedAt?: string;
+}
+
 export type LaborType = 'w2' | '1099';
 
 export interface LaborItem {

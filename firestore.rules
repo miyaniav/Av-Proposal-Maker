@@ -241,6 +241,28 @@ service cloud.firestore {
         data.createdAt is timestamp;
     }
 
+    function isValidEquipmentBundle(data, orgId, bundleId) {
+      return data.keys().hasAll([
+          'id', 'orgId', 'name', 'category', 'packageDiscountPercent',
+          'items', 'createdBy', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'orgId', 'name', 'category', 'description',
+          'packageDiscountPercent', 'items', 'createdBy', 'createdAt', 'updatedAt'
+        ]) &&
+        data.id is string && data.id == bundleId && isValidId(data.id) &&
+        data.orgId is string && data.orgId == orgId && isValidId(data.orgId) &&
+        data.name is string && data.name.size() >= 1 && data.name.size() <= 140 &&
+        data.category in ['audio', 'video', 'lighting', 'staging', 'rigging', 'power', 'comms', 'misc', 'mixed'] &&
+        (!('description' in data) || (data.description is string && data.description.size() <= 400)) &&
+        data.packageDiscountPercent is number && data.packageDiscountPercent >= 0 && data.packageDiscountPercent <= 100 &&
+        data.items is list && data.items.size() >= 1 && data.items.size() <= 60 &&
+        data.items[0] is map &&
+        data.createdBy is string && data.createdBy.size() >= 1 && data.createdBy.size() <= 128 &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
     function isValidSharedProposal(data, shareId) {
       return data.keys().hasAll([
           'shareId', 'orgId', 'projectId', 'ownerId', 'projectName',
@@ -504,6 +526,33 @@ service cloud.firestore {
           allow delete: if isValidId(orgId) && isValidId(projectId) && isValidId(snapshotId) &&
             (canEditOrgProjects(orgId) || isAdmin());
         }
+      }
+
+      // Reusable Organization Equipment Bundles Subcollection
+      match /equipmentBundles/{bundleId} {
+        allow get: if isValidId(orgId) && isValidId(bundleId) && (isOrgMember(orgId) || isOrgOwner(orgId) || isAdmin());
+        allow list: if isValidId(orgId) && (isOrgMember(orgId) || isOrgOwner(orgId) || isAdmin());
+        allow create: if isValidId(orgId) && isValidId(bundleId) &&
+          canEditOrgProjects(orgId) &&
+          isValidEquipmentBundle(incoming(), orgId, bundleId) &&
+          incoming().createdBy == request.auth.uid &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time;
+        allow update: if isValidId(orgId) && isValidId(bundleId) &&
+          isValidEquipmentBundle(incoming(), orgId, bundleId) && (
+            isAdmin() || (
+              canEditOrgProjects(orgId) &&
+              incoming().id == existing().id &&
+              incoming().orgId == existing().orgId &&
+              incoming().createdBy == existing().createdBy &&
+              incoming().createdAt == existing().createdAt &&
+              incoming().updatedAt == request.time &&
+              incoming().diff(existing()).affectedKeys().hasOnly([
+                'name', 'category', 'description', 'packageDiscountPercent', 'items', 'updatedAt'
+              ])
+            )
+          );
+        allow delete: if isValidId(orgId) && isValidId(bundleId) && (canEditOrgProjects(orgId) || isAdmin());
       }
     }
 
