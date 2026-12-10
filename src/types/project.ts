@@ -10,6 +10,8 @@ export type EquipmentCategory =
   | 'comms'
   | 'misc';
 
+export type PowerFeedType = '120v_1p' | '208v_1p' | '208v_3p';
+
 export interface EquipmentItem {
   id: string;
   name: string;
@@ -37,6 +39,52 @@ export interface EquipmentItem {
   // Client billing
   clientDailyRate: number; // list rental rate per unit per day
   clientPackageDiscountPercent: number; // discount on equipment package (e.g. 10%)
+
+  // Electrical power draw (for venue distro & tie-in planning)
+  powerFeed?: PowerFeedType;
+  powerAmpsPerUnit?: number;
+  powerFactor?: number;
+
+  // Rigging / Flown & inventory weight specs (lbs per unit)
+  isFlown?: boolean;
+  weightLbsPerUnit?: number;
+}
+
+export type RfDeviceType = 'mic_handheld' | 'mic_bodypack' | 'iem' | 'comms' | 'instrument';
+export type RfBandId = 'uhf_full' | 'uhf_low' | 'uhf_high' | 'duplex_gap' | 'stl_900';
+export type RfAntennaType =
+  | 'helical_diversity'
+  | 'lpda_directional'
+  | 'omni_whip'
+  | 'rf_over_fiber';
+
+export interface RfAntennaZone {
+  id: string;
+  name: string;
+  antennaType: RfAntennaType;
+  isIsolated: boolean;
+  stageNotes?: string;
+}
+
+export interface RfChannelAssignment {
+  id: string;
+  label: string;
+  zoneId: string;
+  deviceType: RfDeviceType;
+  bandRangeLabel: string;
+  frequencyMhz: number;
+  locked?: boolean;
+  sourceEquipmentId?: string;
+}
+
+export interface RfCoordinationPlan {
+  bandId: RfBandId;
+  excludedTvChannels: number[];
+  minChannelSpacingKhz: number;
+  imd2TxGuardKhz: number;
+  imd3TxGuardKhz: number;
+  zones: RfAntennaZone[];
+  channels: RfChannelAssignment[];
 }
 
 export type EquipmentBundleCategory = EquipmentCategory | 'mixed';
@@ -268,6 +316,7 @@ export interface EventProject {
   companyInfo: CompanyInfo;
   proposal: ProposalSections;
   financialSummary: ProjectFinancialSummary;
+  rfPlan?: RfCoordinationPlan;
 
   versions?: ProjectSnapshot[];
   activeVersionId?: string | null;

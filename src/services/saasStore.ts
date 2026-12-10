@@ -77,7 +77,13 @@ function sanitizeProjectForFirestore(
     loadInDays: Math.max(0, Math.min(365, Math.round(Number(project.loadInDays) || 0))),
     attendeeCount: Math.max(0, Math.min(1000000, Math.round(Number(project.attendeeCount) || 0))),
     targetMargin: Math.max(0, Math.min(100, Number(project.targetMargin) || 0)),
-    equipment: (project.equipment || []).slice(0, 150),
+    equipment: (project.equipment || []).slice(0, 150).map((eq) => {
+      const cleaned: Record<string, any> = {};
+      for (const [k, v] of Object.entries(eq)) {
+        if (v !== undefined) cleaned[k] = v;
+      }
+      return cleaned;
+    }),
     labor: (project.labor || []).slice(0, 80),
     travel: project.travel || {},
     commissions: project.commissions || {},
@@ -90,6 +96,37 @@ function sanitizeProjectForFirestore(
     updatedAt: serverTimestamp(),
   };
 
+  if (project.rfPlan) {
+    payload.rfPlan = {
+      bandId: clampStr(project.rfPlan.bandId, 32, 'uhf_full'),
+      excludedTvChannels: (project.rfPlan.excludedTvChannels || []).slice(0, 40).map((n) => Number(n) || 0),
+      minChannelSpacingKhz: Math.max(100, Math.min(2000, Number(project.rfPlan.minChannelSpacingKhz) || 350)),
+      imd2TxGuardKhz: Math.max(50, Math.min(1000, Number(project.rfPlan.imd2TxGuardKhz) || 150)),
+      imd3TxGuardKhz: Math.max(25, Math.min(1000, Number(project.rfPlan.imd3TxGuardKhz) || 100)),
+      zones: (project.rfPlan.zones || []).slice(0, 16).map((z) => ({
+        id: safeId(z.id),
+        name: clampStr(z.name, 80, 'Stage Zone'),
+        antennaType: clampStr(z.antennaType, 40, 'lpda_directional'),
+        isIsolated: Boolean(z.isIsolated),
+        stageNotes: clampStr(z.stageNotes || '', 160),
+      })),
+      channels: (project.rfPlan.channels || []).slice(0, 120).map((c) => {
+        const cleaned: Record<string, any> = {
+          id: safeId(c.id),
+          label: clampStr(c.label, 80, 'RF Channel'),
+          zoneId: safeId(c.zoneId),
+          deviceType: clampStr(c.deviceType, 40, 'mic_handheld'),
+          bandRangeLabel: clampStr(c.bandRangeLabel, 40, '470-608 MHz'),
+          frequencyMhz: Number(c.frequencyMhz) || 470.35,
+          locked: Boolean(c.locked),
+        };
+        if (c.sourceEquipmentId) {
+          cleaned.sourceEquipmentId = safeId(c.sourceEquipmentId);
+        }
+        return cleaned;
+      }),
+    };
+  }
   if (project.shareId) {
     payload.shareId = clampStr(project.shareId, 128);
   }
@@ -1062,10 +1099,13 @@ export async function saveEquipmentBundleInCloud(
   const cleanName = clampStr(bundle.name.trim(), 140, 'Custom Equipment Bundle') || 'Custom Equipment Bundle';
   const cleanDesc = clampStr(bundle.description || '', 400);
   const cleanDiscount = Math.max(0, Math.min(100, Number(bundle.packageDiscountPercent) || 0));
-  const cleanItems = (bundle.items || []).slice(0, 60).map((item: any) => {
-    const { id: _ignored, ...rest } = item;
+  const cleanItems = (bundle.items || []).slice(0, 60).map((item) => {
+    const { id: _ignored, ...rest } = item as EquipmentBundle['items'][number] & { id?: string };
+    const cleanedRest = Object.fromEntries(
+      Object.entries(rest).filter(([, v]) => v !== undefined)
+    ) as EquipmentBundle['items'][number];
     return {
-      ...rest,
+      ...cleanedRest,
       name: clampStr(rest.name, 140, 'Equipment Item'),
       description: clampStr(rest.description || '', 250),
       quantity: Math.max(1, Math.round(Number(rest.quantity) || 1)),

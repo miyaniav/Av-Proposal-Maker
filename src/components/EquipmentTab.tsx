@@ -15,6 +15,9 @@ import {
   X,
   Search,
   PackagePlus,
+  Zap,
+  Anchor,
+  Radio,
 } from 'lucide-react';
 import {
   EquipmentBundle,
@@ -22,11 +25,25 @@ import {
   EquipmentCategory,
   EquipmentItem,
   EventProject,
+  RfCoordinationPlan,
   SourcingType,
 } from '../types/project';
 import { BUILT_IN_EQUIPMENT_BUNDLES } from '../data/equipmentBundles';
 import { formatCurrency, formatPercent } from '../utils/calculator';
+import {
+  calculateEquipmentPowerSummary,
+  POWER_FEED_LABELS,
+  resolveItemPowerSpec,
+} from '../utils/powerCalculator';
+import {
+  calculateFlownWeightSummary,
+  resolveItemRiggingSpec,
+} from '../utils/weightCalculator';
+import { analyzeRfPlan, createDefaultRfPlan } from '../utils/rfCoordinator';
 import { EquipmentBundleModal } from './EquipmentBundleModal';
+import { PowerDrawPlanner } from './PowerDrawPlanner';
+import { FlownWeightPlanner } from './FlownWeightPlanner';
+import { RfSpectrumPlanner } from './RfSpectrumPlanner';
 
 interface EquipmentTabProps {
   project: EventProject;
@@ -118,6 +135,9 @@ export const EquipmentTab: React.FC<EquipmentTabProps> = ({
   const [showBundleLibrary, setShowBundleLibrary] = useState<boolean>(
     () => project.equipment.length === 0
   );
+  const [showPowerPlanner, setShowPowerPlanner] = useState<boolean>(true);
+  const [showWeightPlanner, setShowWeightPlanner] = useState<boolean>(true);
+  const [showRfPlanner, setShowRfPlanner] = useState<boolean>(true);
   const [bundleFilter, setBundleFilter] = useState<BundleFilter>('all');
   const [bundleSearch, setBundleSearch] = useState('');
   const [expandedBundleId, setExpandedBundleId] = useState<string | null>(null);
@@ -138,6 +158,21 @@ export const EquipmentTab: React.FC<EquipmentTabProps> = ({
     selectedCategory === 'all'
       ? items
       : items.filter((item) => item.category === selectedCategory);
+
+  const powerQuickSummary = useMemo(
+    () => calculateEquipmentPowerSummary(items, 'nameplate'),
+    [items]
+  );
+
+  const weightQuickSummary = useMemo(
+    () => calculateFlownWeightSummary(items, 4, 1000, 'bridle_allowance'),
+    [items]
+  );
+
+  const rfQuickSummary = useMemo(
+    () => analyzeRfPlan(project.rfPlan || createDefaultRfPlan(items)),
+    [project.rfPlan, items]
+  );
 
   const allBundles = useMemo<EquipmentBundle[]>(
     () => [
@@ -186,6 +221,14 @@ export const EquipmentTab: React.FC<EquipmentTabProps> = ({
     onChange({
       ...project,
       equipment: updatedList,
+    });
+  };
+
+  const handleUpdateRfPlan = (rfPlan: RfCoordinationPlan) => {
+    if (isReadOnly) return;
+    onChange({
+      ...project,
+      rfPlan,
     });
   };
 
@@ -424,6 +467,55 @@ export const EquipmentTab: React.FC<EquipmentTabProps> = ({
           </h1>
 
           <div className="flex flex-wrap items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={() => setShowPowerPlanner((prev) => !prev)}
+              className={`mono text-[11px] font-bold px-3.5 py-1.5 rounded-full border transition inline-flex items-center gap-1.5 cursor-pointer tabular-nums ${
+                showPowerPlanner
+                  ? 'bg-[var(--accent)] text-white border-[var(--accent)]'
+                  : 'bg-white text-[var(--ink)] border-[var(--ink-faint)] hover:border-[var(--accent)]'
+              }`}
+            >
+              <Zap className="w-3.5 h-3.5" />
+              <span>
+                {items.length > 0
+                  ? `Power · ${powerQuickSummary.balancedThreePhaseAmpsPerLeg.toFixed(1)}A 3Φ`
+                  : 'Power Draw'}
+              </span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setShowWeightPlanner((prev) => !prev)}
+              className={`mono text-[11px] font-bold px-3.5 py-1.5 rounded-full border transition inline-flex items-center gap-1.5 cursor-pointer tabular-nums ${
+                showWeightPlanner
+                  ? 'bg-[var(--accent)] text-white border-[var(--accent)]'
+                  : 'bg-white text-[var(--ink)] border-[var(--ink-faint)] hover:border-[var(--accent)]'
+              }`}
+            >
+              <Anchor className="w-3.5 h-3.5" />
+              <span>
+                {items.length > 0
+                  ? `Weight · ${Math.round(weightQuickSummary.totalInventoryLbs).toLocaleString()} lbs`
+                  : 'Weight & Rigging'}
+              </span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setShowRfPlanner((prev) => !prev)}
+              className={`mono text-[11px] font-bold px-3.5 py-1.5 rounded-full border transition inline-flex items-center gap-1.5 cursor-pointer tabular-nums ${
+                showRfPlanner
+                  ? 'bg-[var(--accent)] text-white border-[var(--accent)]'
+                  : 'bg-white text-[var(--ink)] border-[var(--ink-faint)] hover:border-[var(--accent)]'
+              }`}
+            >
+              <Radio className="w-3.5 h-3.5" />
+              <span>
+                {`RF · ${rfQuickSummary.cleanCount}/${rfQuickSummary.channels.length} ch`}
+              </span>
+            </button>
+
             <button
               type="button"
               onClick={() => setShowBundleLibrary((prev) => !prev)}
@@ -917,6 +1009,44 @@ export const EquipmentTab: React.FC<EquipmentTabProps> = ({
         </div>
       </div>
 
+      {/* Venue Electrical Power Draw & Distro Calculator */}
+      {showPowerPlanner && (
+        <PowerDrawPlanner
+          projectName={project.name}
+          venueName={project.venueName}
+          equipment={items}
+          onUpdateItem={handleUpdateItem}
+          onClose={() => setShowPowerPlanner(false)}
+          isReadOnly={isReadOnly}
+        />
+      )}
+
+      {/* Inventory & Flown Weight Calculator */}
+      {showWeightPlanner && (
+        <FlownWeightPlanner
+          projectName={project.name}
+          venueName={project.venueName}
+          equipment={items}
+          onUpdateItem={handleUpdateItem}
+          onClose={() => setShowWeightPlanner(false)}
+          isReadOnly={isReadOnly}
+        />
+      )}
+
+      {/* Wireless Microphone & RF Spectrum Coordinator */}
+      {showRfPlanner && (
+        <RfSpectrumPlanner
+          projectName={project.name}
+          venueName={project.venueName}
+          city={project.city}
+          equipment={items}
+          rfPlan={project.rfPlan}
+          onUpdateRfPlan={handleUpdateRfPlan}
+          onClose={() => setShowRfPlanner(false)}
+          isReadOnly={isReadOnly}
+        />
+      )}
+
       {/* Category Filter Buttons */}
       <div className="flex flex-wrap items-center gap-1.5 border-b border-[var(--ink-faint)] pb-3">
         <button
@@ -1023,6 +1153,8 @@ export const EquipmentTab: React.FC<EquipmentTabProps> = ({
                 const itemRev = item.clientDailyRate * qty * days * (1 - discount);
                 const itemProfit = itemRev - itemCost;
                 const itemMargin = itemRev > 0 ? (itemProfit / itemRev) * 100 : 0;
+                const powerSpec = resolveItemPowerSpec(item);
+                const riggingSpec = resolveItemRiggingSpec(item);
 
                 return (
                   <tr key={item.id} className="hover:bg-slate-50 transition">
@@ -1035,8 +1167,12 @@ export const EquipmentTab: React.FC<EquipmentTabProps> = ({
                         className="font-semibold text-slate-900 bg-transparent w-full border-b border-transparent hover:border-[var(--ink-faint)] focus:outline-none focus:border-[var(--accent)] disabled:opacity-80"
                       />
                       <div className="flex items-center gap-2 mt-0.5">
-                        <span className="mono text-[9px] px-1 py-0.2 rounded bg-slate-100 text-slate-600">
-                          {item.category}
+                        <span className="mono text-[9px] text-[var(--ink-muted)] shrink-0 tabular-nums">
+                          {item.category} · {POWER_FEED_LABELS[powerSpec.feed].split(' ')[0]}{' '}
+                          {POWER_FEED_LABELS[powerSpec.feed].split(' ')[1]} ·{' '}
+                          {(powerSpec.ampsPerUnit * qty).toFixed(1)}A ·{' '}
+                          {riggingSpec.isFlown ? 'Flown ' : ''}
+                          {Math.round(riggingSpec.weightLbsPerUnit * qty).toLocaleString()} lbs
                         </span>
                         <input
                           type="text"

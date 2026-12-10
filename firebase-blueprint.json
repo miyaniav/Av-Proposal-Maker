@@ -363,6 +363,9 @@
         "financialSummary": {
           "type": "object"
         },
+        "rfPlan": {
+          "type": "object"
+        },
         "shareId": {
           "type": "string",
           "maxLength": 128

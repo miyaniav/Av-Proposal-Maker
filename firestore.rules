@@ -169,7 +169,7 @@ service cloud.firestore {
           'meetingPlanner', 'venueName', 'venueContact', 'city', 'state',
           'startDate', 'endDate', 'showDays', 'loadInDays', 'attendeeCount', 'targetMargin',
           'equipment', 'labor', 'travel', 'commissions', 'taxes', 'companyInfo',
-          'proposal', 'financialSummary', 'shareId', 'proposalStatus', 'activeVersionId',
+          'proposal', 'financialSummary', 'rfPlan', 'shareId', 'proposalStatus', 'activeVersionId',
           'createdAt', 'updatedAt'
         ]) &&
         data.id is string && data.id == projectId && isValidId(data.id) &&
@@ -200,6 +200,12 @@ service cloud.firestore {
         data.companyInfo is map &&
         data.proposal is map &&
         data.financialSummary is map &&
+        (!('rfPlan' in data) || (
+          data.rfPlan is map &&
+          (!('zones' in data.rfPlan) || (data.rfPlan.zones is list && data.rfPlan.zones.size() <= 16)) &&
+          (!('channels' in data.rfPlan) || (data.rfPlan.channels is list && data.rfPlan.channels.size() <= 120)) &&
+          (!('excludedTvChannels' in data.rfPlan) || (data.rfPlan.excludedTvChannels is list && data.rfPlan.excludedTvChannels.size() <= 40))
+        )) &&
         (!('shareId' in data) || (data.shareId is string && data.shareId.size() <= 128)) &&
         (!('proposalStatus' in data) || (data.proposalStatus in ['draft', 'sent', 'approved', 'revision_requested'])) &&
         (!('activeVersionId' in data) || data.activeVersionId == null || (data.activeVersionId is string && data.activeVersionId.size() <= 128)) &&
@@ -503,7 +509,7 @@ service cloud.firestore {
                 'venueName', 'venueContact', 'city', 'state', 'startDate', 'endDate',
                 'showDays', 'loadInDays', 'attendeeCount', 'targetMargin',
                 'equipment', 'labor', 'travel', 'commissions', 'taxes', 'companyInfo',
-                'proposal', 'financialSummary', 'shareId', 'proposalStatus', 'activeVersionId',
+                'proposal', 'financialSummary', 'rfPlan', 'shareId', 'proposalStatus', 'activeVersionId',
                 'updatedAt'
               ])
             )

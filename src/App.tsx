@@ -17,6 +17,7 @@ import {
   History,
   Calendar as CalendarIcon,
   Building2,
+  Wrench,
 } from 'lucide-react';
 import { User, onAuthStateChanged, signInWithPopup, signOut } from 'firebase/auth';
 import { EquipmentBundle, EventProject, ProjectSnapshot, CompanyInfo } from './types/project';
@@ -66,6 +67,7 @@ import { ProposalStudioTab } from './components/ProposalStudioTab';
 import { VersionsTab } from './components/VersionsTab';
 import { ResourceCalendarTab } from './components/ResourceCalendarTab';
 import { WorkspaceBillingTab } from './components/WorkspaceBillingTab';
+import { ToolsTab } from './components/ToolsTab';
 import { SaaSLandingView } from './components/SaaSLandingView';
 import { ClientProposalPortal } from './components/ClientProposalPortal';
 import { SaveSnapshotModal } from './components/SaveSnapshotModal';
@@ -81,7 +83,8 @@ type ActiveTab =
   | 'proposal'
   | 'versions'
   | 'calendar'
-  | 'workspace';
+  | 'workspace'
+  | 'tools';
 
 const LOCAL_STORAGE_KEY = 'av_studio_projects_v1';
 const LEGACY_LOCAL_STORAGE_KEY = 'in_the_wind_av_projects_v1';
@@ -974,6 +977,7 @@ export default function App() {
     },
     { id: 'calendar', num: '08.', label: 'Calendar', icon: CalendarIcon },
     { id: 'workspace', num: '09.', label: 'Workspace', icon: Building2 },
+    { id: 'tools', num: '10.', label: 'Tools', icon: Wrench },
   ];
 
   return (
@@ -1245,6 +1249,15 @@ export default function App() {
               onUpdateMemberRole={handleUpdateMemberRole}
               onRemoveMember={handleRemoveMember}
               onClearWorkspaceData={handleClearWorkspaceData}
+            />
+          )}
+
+          {activeTab === 'tools' && (
+            <ToolsTab
+              project={currentProject}
+              onChange={handleUpdateProject}
+              isReadOnly={isReadOnlyRole}
+              onNavigateToInventory={() => setActiveTab('equipment')}
             />
           )}
         </main>
